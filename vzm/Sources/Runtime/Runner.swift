@@ -110,6 +110,7 @@ class Runner {
         var notificationService: NotificationService?
 
         func stopRuntimeServices() async {
+            VMLifecycleCoordinator.shared.detach()
             EngineActivityOverlayCoordinator.shared.detach()
             PortExposureCoordinator.shared.detach()
             notificationService?.stop()
@@ -120,6 +121,7 @@ class Runner {
         do {
             try await proxyService.launch()
             try await machine.start()
+            VMLifecycleCoordinator.shared.attach(machine: machine)
             EngineActivityOverlayCoordinator.shared.attach()
 
             Darwin.signal(SIGINT, SIG_IGN)

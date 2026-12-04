@@ -37,7 +37,8 @@ struct ProxyActivityStatusLabel: View {
     var body: some View {
         ProxyActivityMenuBarLabel(
             vmName: coordinator.vmName ?? "vm",
-            snapshot: coordinator.snapshot
+            snapshot: coordinator.snapshot,
+            isPaused: VMLifecycleCoordinator.shared.isPaused
         )
     }
 }
@@ -47,6 +48,7 @@ struct ProxyActivityStatusLabel: View {
 struct ProxyActivityMenuBarLabel: View {
     let vmName: String
     let snapshot: ProxyActivitySnapshot?
+    var isPaused = false
     @Environment(\.colorScheme) private var colorScheme
 
     // Thresholds apply to the monitor's 10-second average.
@@ -58,21 +60,23 @@ struct ProxyActivityMenuBarLabel: View {
     private struct ImageKey: Hashable {
         let level: ProxyActivityLevel
         let darkAppearance: Bool
+        let isPaused: Bool
     }
 
-    // Cache only the current VM's four levels in two appearances (at most
-    // eight images). Main-actor confinement avoids adding cache locks.
+    // Cache the current VM's activity levels and paused image in both appearances.
+    // Main-actor confinement avoids adding cache locks.
     @MainActor private static var cachedVMName: String?
     @MainActor private static var cachedImages: [ImageKey: NSImage] = [:]
 
     var body: some View {
-        Image(nsImage: Self.image(for: snapshot, vmName: vmName, darkAppearance: colorScheme == .dark))
+        Image(nsImage: Self.image(for: snapshot, vmName: vmName, darkAppearance: colorScheme == .dark, isPaused: isPaused))
             .renderingMode(.original)
             .accessibilityLabel(description)
             .help(description)
     }
 
     private var description: String {
+        if isPaused { return "\(vmName): paused" }
         guard let snapshot else { return "\(vmName): proxy activity is not ready" }
         return "\(vmName): \(Self.level(for: snapshot).rawValue) proxy activity."
     }
@@ -95,31 +99,34 @@ struct ProxyActivityMenuBarLabel: View {
     }
 
     @MainActor
-    static func image(for snapshot: ProxyActivitySnapshot?, vmName: String, darkAppearance: Bool = false) -> NSImage {
+    static func image(for snapshot: ProxyActivitySnapshot?, vmName: String, darkAppearance: Bool = false, isPaused: Bool = false) -> NSImage {
         if cachedVMName != vmName {
             cachedImages.removeAll(keepingCapacity: true)
             cachedVMName = vmName
         }
-        let key = ImageKey(level: level(for: snapshot), darkAppearance: darkAppearance)
+        let key = ImageKey(level: isPaused ? .idle : level(for: snapshot), darkAppearance: darkAppearance, isPaused: isPaused)
         if let image = cachedImages[key] {
             return image
         }
-        let image = renderImage(level: key.level, vmName: vmName, darkAppearance: darkAppearance)
+        let image = renderImage(level: key.level, vmName: vmName, darkAppearance: darkAppearance, isPaused: isPaused)
         cachedImages[key] = image
         return image
     }
 
-    private static func renderImage(level: ProxyActivityLevel, vmName: String, darkAppearance: Bool) -> NSImage {
+    private static func renderImage(level: ProxyActivityLevel, vmName: String, darkAppearance: Bool, isPaused: Bool) -> NSImage {
         let foreground = NSColor(calibratedWhite: darkAppearance ? 1 : 0, alpha: 1)
         let muted = foreground.withAlphaComponent(0.25)
         let name = NSAttributedString(string: vmName, attributes: [
             .font: NSFont.systemFont(ofSize: 13),
-            .foregroundColor: foreground,
+            .foregroundColor: foreground.withAlphaComponent(isPaused ? 0.6 : 1),
+            .strikethroughStyle: isPaused ? NSUnderlineStyle.single.rawValue : 0,
         ])
         let nameSize = name.size()
         let barX = ceil(nameSize.width) + 6
-        let image = NSImage(size: NSSize(width: barX + 8, height: 22), flipped: false) { _ in
+        let width = isPaused ? ceil(nameSize.width) : barX + 8
+        let image = NSImage(size: NSSize(width: width, height: 22), flipped: false) { _ in
             name.draw(at: NSPoint(x: 0, y: floor((22 - nameSize.height) / 2)))
+            guard !isPaused else { return true }
             for segment in 0..<3 {
                 let color: NSColor
                 if segment < level.litSegments {

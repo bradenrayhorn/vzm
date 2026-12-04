@@ -210,6 +210,29 @@ final class ProxyActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testPausedLabelHidesBarsAndCachesSeparately() {
+        let snapshot = ProxyActivitySnapshot(attemptsPerSecond: 100)
+        for darkAppearance in [false, true] {
+            let running = ProxyActivityMenuBarLabel.image(
+                for: snapshot, vmName: "dev", darkAppearance: darkAppearance
+            )
+            let paused = ProxyActivityMenuBarLabel.image(
+                for: snapshot, vmName: "dev", darkAppearance: darkAppearance, isPaused: true
+            )
+            XCTAssertEqual(running.size.width - paused.size.width, 14)
+            XCTAssertEqual(paused.size.height, running.size.height)
+            XCTAssertFalse(paused.isTemplate)
+            XCTAssertFalse(running === paused)
+            XCTAssertTrue(paused === ProxyActivityMenuBarLabel.image(
+                for: nil, vmName: "dev", darkAppearance: darkAppearance, isPaused: true
+            ))
+            XCTAssertTrue(running === ProxyActivityMenuBarLabel.image(
+                for: snapshot, vmName: "dev", darkAppearance: darkAppearance
+            ))
+        }
+    }
+
+    @MainActor
     func testCoordinatorLifecycle() {
         let monitor = ProxyActivityMonitor()
         monitor.start()

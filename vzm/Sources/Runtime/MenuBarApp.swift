@@ -23,6 +23,7 @@ struct VZMMenuBarApp: App {
         }
     }
 
+    @State private var lifecycle = VMLifecycleCoordinator.shared
     @State private var approvalPolicy = PolicyViewModel.shared
     @State private var portExposureCoordinator = PortExposureCoordinator.shared
     @State private var overlayCoordinator = EngineActivityOverlayCoordinator.shared
@@ -30,7 +31,14 @@ struct VZMMenuBarApp: App {
     var body: some Scene {
         MenuBarExtra {
             VStack {
-                Text("VM Running...")
+                Text(lifecycle.status)
+                Button(lifecycle.isPaused ? "Resume" : "Pause") {
+                    Task { await lifecycle.togglePause() }
+                }
+                .disabled(!lifecycle.canTogglePause)
+                if let error = lifecycle.error {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
                 Divider()
                 ApprovalModeMenuView(policy: approvalPolicy)
                 Divider()
