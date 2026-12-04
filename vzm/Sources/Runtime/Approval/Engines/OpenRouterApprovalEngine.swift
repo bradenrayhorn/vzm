@@ -3,6 +3,7 @@ import Foundation
 /// Session-scoped consent for ordinary OpenRouter chat traffic. Header shape
 /// checks recognize the protocol; they do not prove that a request came from pi.
 final class OpenRouterApprovalEngine: BaseApprovalEngine {
+    override var interceptInOpen: Set<String> { ["openrouter.ai"] }
     override var name: String { "OpenRouter" }
     override var activityGroup: EngineActivityGroup? { .llm }
 

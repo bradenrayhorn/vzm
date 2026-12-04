@@ -23,7 +23,7 @@ struct VZMMenuBarApp: App {
         }
     }
 
-    @State private var approvalModeCoordinator = ApprovalModeCoordinator.shared
+    @State private var approvalPolicy = PolicyViewModel.shared
     @State private var portExposureCoordinator = PortExposureCoordinator.shared
     @State private var overlayCoordinator = EngineActivityOverlayCoordinator.shared
 
@@ -32,7 +32,7 @@ struct VZMMenuBarApp: App {
             VStack {
                 Text("VM Running...")
                 Divider()
-                ApprovalModeMenuView(coordinator: approvalModeCoordinator)
+                ApprovalModeMenuView(policy: approvalPolicy)
                 Divider()
                 PortExposureMenuView(coordinator: portExposureCoordinator)
                 Divider()
@@ -110,75 +110,35 @@ struct ApprovalCoordinatorRequest: Codable, Sendable {
 
 typealias ApprovalCoordinatorResult = ApprovalPromptActionType
 
-@Observable
-@MainActor
-class ApprovalModeCoordinator {
-    static let shared = ApprovalModeCoordinator()
-
-    private(set) var mode: ApprovalMode = .auto
-    private(set) var allowSecrets = false
-    private var expirationTask: Task<Void, Never>?
-    private let modeState = ApprovalModeState.shared
-
-    private init() {}
-
-    func select(_ mode: ApprovalMode) {
-        expirationTask?.cancel()
-        expirationTask = nil
-        modeState.select(mode)
-        allowSecrets = false
-        self.mode = modeState.current()
-
-        guard case let .approveEverything(deadline) = self.mode else { return }
-        expirationTask = Task { [weak self] in
-            let delay = max(0, deadline.timeIntervalSinceNow)
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, self?.mode == .approveEverything(until: deadline) else {
-                return
-            }
-            self?.select(.auto)
-        }
-    }
-
-    func setAllowSecrets(_ enabled: Bool) {
-        modeState.setAllowSecrets(enabled)
-        allowSecrets = modeState.policy().allowSecrets
-    }
-
-    func activate(for duration: TemporaryApprovalDuration) {
-        select(.approveEverything(until: Date().addingTimeInterval(duration.seconds)))
-    }
-}
-
 struct ApprovalModeMenuView: View {
-    @Bindable var coordinator: ApprovalModeCoordinator
+    @Bindable var policy: PolicyViewModel
 
     var body: some View {
         Section("Approvals") {
             Button {
-                coordinator.select(.auto)
+                policy.select(.auto)
             } label: {
-                Label("Auto", systemImage: coordinator.mode == .auto ? "checkmark.circle.fill" : "circle")
+                Label("Auto", systemImage: policy.state.mode == .auto ? "checkmark.circle.fill" : "circle")
             }
 
             Menu {
                 ForEach(TemporaryApprovalDuration.allCases) { duration in
                     Button(duration.label) {
-                        coordinator.activate(for: duration)
+                        policy.select(.approveEverything(until: Date().addingTimeInterval(duration.seconds)))
                     }
                 }
             } label: {
-                if case let .approveEverything(deadline) = coordinator.mode {
+                if case let .approveEverything(deadline) = policy.state.mode {
                     Text("Approve Everything · until \(deadline.formatted(date: .omitted, time: .shortened))")
                 } else {
                     Text("Approve Everything")
                 }
             }
 
-            if case .approveEverything = coordinator.mode {
+            if case .approveEverything = policy.state.mode {
                 Toggle("Allow secrets to permitted hosts", isOn: Binding(
-                    get: { coordinator.allowSecrets },
-                    set: { coordinator.setAllowSecrets($0) }
+                    get: { policy.state.allowSecrets },
+                    set: { policy.setAllowSecrets($0) }
                 ))
                 Text("Requires explicit allowed hosts; resets when this mode ends.")
                     .font(.caption)
@@ -186,9 +146,21 @@ struct ApprovalModeMenuView: View {
             }
 
             Button {
-                coordinator.select(.strict)
+                policy.select(.open)
             } label: {
-                Label("Strict", systemImage: coordinator.mode == .strict ? "checkmark.circle.fill" : "circle")
+                Label("Open", systemImage: policy.state.mode == .open ? "checkmark.circle.fill" : "circle")
+            }
+            if policy.state.mode == .open {
+                Button("Allowed Private Endpoints…") { policy.showWindow() }
+            }
+            if let error = policy.state.error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+
+            Button {
+                policy.select(.strict)
+            } label: {
+                Label("Strict", systemImage: policy.state.mode == .strict ? "checkmark.circle.fill" : "circle")
             }
         }
         .frame(minWidth: 280, alignment: .leading)

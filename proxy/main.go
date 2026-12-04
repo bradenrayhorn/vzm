@@ -165,6 +165,8 @@ type approvalBody struct {
 type approvalResponse struct {
 	ID            string            `json:"id"`
 	Approved      bool              `json:"approved"`
+	Open          bool              `json:"open,omitempty"`
+	Intercept     bool              `json:"intercept,omitempty"`
 	Substitutions map[string]string `json:"substitutions,omitempty"`
 }
 
@@ -204,6 +206,9 @@ func askForApprovalContext(ctx context.Context, request approvalRequest) approva
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	if request.Type == "NETWORK_CONNECT" || request.Type == "NETWORK_PRIVATE_ENDPOINT" {
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	}
 
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		log.Printf("approval denied: write request: %v", err)
@@ -232,7 +237,7 @@ func main() {
 	caCertPath := flag.String("ca-cert", "", "Path to write the MITM CA certificate PEM")
 	parentPID := flag.Int("parent-pid", 0, "PID of the parent vzm process; exit if it disappears")
 	networkFD := flag.Int("network-fd", -1, "Connected Unix datagram fd carrying private guest Ethernet frames")
-	flag.StringVar(&controlUnixPath, "control-unix", "", "Unix domain socket path for approval requests")
+	flag.StringVar(&controlUnixPath, "control-unix", "", "Unix domain socket path for approvals, activity, and network policy")
 	flag.Parse()
 
 	var stop context.CancelFunc
@@ -524,6 +529,9 @@ func exitWhenParentDisappears(cancel func(), parentPID int) {
 }
 
 func dialPublicTCPContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if open, _ := ctx.Value(openNetworkContextKey{}).(bool); open {
+		return dialOpenTCPContext(ctx, network, address)
+	}
 	return publicDialer.DialContext(ctx, network, address)
 }
 
@@ -693,7 +701,11 @@ func serveHTTPRequest(conn net.Conn, bufReader *bufio.Reader, innerReq *http.Req
 	stripHopByHopHeaders(innerReq.Header)
 	innerReq.Close = false
 
-	resp, err := outboundClient.Do(innerReq)
+	client := outboundClient
+	if open, _ := innerReq.Context().Value(openNetworkContextKey{}).(bool); open {
+		client = openOutboundClient
+	}
+	resp, err := client.Do(innerReq)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			resp.Body.Close()

@@ -1,6 +1,9 @@
 import Foundation
 
-actor ApprovalService {
+/// Policy reads, evaluation, and consent commits share PolicyStore's executor.
+/// Only waiting for a queue turn or a user prompt may suspend a decision.
+@ApprovalExecutor
+final class ApprovalService {
     static let shared: ApprovalService = {
         do {
             return try ApprovalService()
@@ -17,6 +20,7 @@ actor ApprovalService {
     private struct PendingApproval {
         let request: ProxyApprovalRequest
         let selectedEngine: SelectedEngine?
+        let revision: String
         let warnings: [String]
         let knownDomain: Bool
         let userAgents: [String]
@@ -41,10 +45,10 @@ actor ApprovalService {
     private let recognizedElementStore: RecognizedElementStore
     private let denyRules: [any DenyRule]
     private let engines: [any ApprovalEngine]
-    private let modeState: ApprovalModeState
+    private let policy: @ApprovalExecutor () -> ApprovalPolicy
     private let secretMetadata: () throws -> [StoredSecret]
     private let engineActivity: EngineActivityStore
-    private let promptUser: (ApprovalCoordinatorRequest) async -> ApprovalCoordinatorResult
+    private let promptUser: @MainActor (ApprovalCoordinatorRequest) async -> ApprovalCoordinatorResult
     private struct ApprovalWaiter {
         let id: UUID
         let continuation: CheckedContinuation<Bool, Never>
@@ -60,17 +64,17 @@ actor ApprovalService {
         denyRules: [any DenyRule]? = nil,
         engines: [any ApprovalEngine]? = nil,
         recognizedElementStore: RecognizedElementStore? = nil,
-        modeState: ApprovalModeState = .shared,
+        policy: @escaping @ApprovalExecutor () -> ApprovalPolicy = { PolicyStore.shared.snapshot() },
         secretMetadata: @escaping () throws -> [StoredSecret] = { try SecretStore().listSecrets() },
         maxPendingApprovals: Int = 64,
         engineActivity: EngineActivityStore = .shared,
-        promptUser: @escaping (ApprovalCoordinatorRequest) async -> ApprovalCoordinatorResult = {
+        promptUser: @escaping @MainActor (ApprovalCoordinatorRequest) async -> ApprovalCoordinatorResult = {
             await ApprovalCoordinator.shared.askForApproval(request: $0)
         }
     ) throws {
         let recognizedElementStore = try recognizedElementStore ?? RecognizedElementStore(fileManager: fileManager)
         self.recognizedElementStore = recognizedElementStore
-        self.modeState = modeState
+        self.policy = policy
         self.secretMetadata = secretMetadata
         self.engineActivity = engineActivity
         self.maxPendingApprovals = max(0, maxPendingApprovals)
@@ -96,6 +100,10 @@ actor ApprovalService {
             NpmApprovalEngine(),
             ApproveForeverApprovalEngine(recognizedElementStore: recognizedElementStore),
         ]
+    }
+
+    func interceptDomainsInOpen() -> [String] {
+        Set(engines.flatMap(\.interceptInOpen)).sorted()
     }
 
     func askForApproval(request: ProxyApprovalRequest) async -> Bool {
@@ -139,6 +147,7 @@ actor ApprovalService {
                 return .denied(request: request, reason: "deny rule \(rule.name)")
             }
         }
+        let policy = policy()
         var request = request
         let isRawTCP = request.type == "TCP_CONNECT"
         let isGit = request.type.uppercased() == "GIT"
@@ -165,8 +174,7 @@ actor ApprovalService {
 
         request.headers = ApprovalHeaderMasker.maskSafeHeaders(for: request, knownUserAgents: knownUserAgents)
 
-        let policy = modeState.policy()
-        let mode = policy.mode
+        let mode: ApprovalMode = policy.mode == .open ? .auto : policy.mode
 
         // Temporary CONNECT approval must not establish persistent domain trust.
         if case .approveEverything = mode, request.type == "CONNECT" {
@@ -175,12 +183,13 @@ actor ApprovalService {
 
         // Strict never reuses engine consent. New CONNECT domains require
         // one-shot approval outside Approve Everything; raw TCP does in every mode.
-        // Already-open connections are unaffected by approval-mode changes.
+        // The revocation connection cancels existing TCP streams on mode changes.
         if mode == .strict || isRawTCP || request.type == "CONNECT" {
             return .needsUserApproval(
                 PendingApproval(
                     request: request,
                     selectedEngine: nil,
+                    revision: policy.revision,
                     warnings: warnings,
                     knownDomain: knownDomain,
                     userAgents: userAgents,
@@ -228,6 +237,7 @@ actor ApprovalService {
             PendingApproval(
                 request: request,
                 selectedEngine: selectedEngine,
+                revision: policy.revision,
                 warnings: warnings,
                 knownDomain: knownDomain,
                 userAgents: userAgents,
@@ -242,7 +252,10 @@ actor ApprovalService {
         let action = await promptUser(ApprovalCoordinatorRequest(presentation: presentation))
         // A cancelled prompt must never establish consent, even if a UI action
         // raced with cancellation or a presenter returned approval on cancellation.
-        guard !Task.isCancelled else { return false }
+        // Revision checks also cover host-only requests and delayed disconnect callbacks.
+        // No suspension between checking the revision and committing consent.
+        let current = policy()
+        guard current.revision == pendingApproval.revision, !Task.isCancelled else { return false }
         guard action != .approveEngine || pendingApproval.selectedEngine != nil else { return false }
 
         if action.isApproved && pendingApproval.userAgents.count > pendingApproval.knownUserAgents.count {
@@ -330,7 +343,7 @@ actor ApprovalService {
                 approvalWaiters.append(ApprovalWaiter(id: id, continuation: continuation))
             }
         } onCancel: {
-            Task { await self.cancelWaiter(id: id) }
+            Task { @ApprovalExecutor in self.cancelWaiter(id: id) }
         }
     }
 

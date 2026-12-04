@@ -1,6 +1,7 @@
 import Foundation
 
 final class ChatGPTApprovalEngine: BaseApprovalEngine {
+    override var interceptInOpen: Set<String> { ["chatgpt.com"] }
     override var name: String { "ChatGPT" }
     override var activityGroup: EngineActivityGroup? { .llm }
 

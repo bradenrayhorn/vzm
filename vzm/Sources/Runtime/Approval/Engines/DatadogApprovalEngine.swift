@@ -4,6 +4,7 @@ import Foundation
 /// secret names. Datadog enforces the PAT's permissions; this does not verify
 /// the identity of the guest program (such as Pup).
 final class DatadogApprovalEngine: BaseApprovalEngine, DenyRule {
+    override var interceptInOpen: Set<String> { ["api.datadoghq.com"] }
     override var name: String { "Datadog" }
     override var activityGroup: EngineActivityGroup? { .datadog }
 

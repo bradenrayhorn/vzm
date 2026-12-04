@@ -17,16 +17,17 @@ private final class DatadogUnconditionalApprovalEngine: BaseApprovalEngine {
     override func evaluate(_ request: ProxyApprovalRequest) -> EngineEvaluation { .approved }
 }
 
+@ApprovalExecutor
 final class DatadogApprovalTests: XCTestCase {
     private var directory: URL!
     private var store: RecognizedElementStore!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         store = try RecognizedElementStore(directoryURL: directory)
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         try FileManager.default.removeItem(at: directory)
     }
 
@@ -249,7 +250,7 @@ final class DatadogApprovalTests: XCTestCase {
     }
 
     func testHardDenialsCannotBeOverriddenByModesOrOtherApprovals() async throws {
-        let mode = ApprovalModeState()
+        let mode = TestApprovalPolicy()
         let prompts = DatadogPromptRecorder()
         await prompts.setAction(.approveOnce)
         let saved = SecretRequestApprovalEngine(recognizedElementStore: store)
@@ -258,7 +259,7 @@ final class DatadogApprovalTests: XCTestCase {
         saved.onEngineApproved(invalid)
         let service = try ApprovalService(
             engines: [DatadogUnconditionalApprovalEngine(), saved, DatadogApprovalEngine(recognizedElementStore: store)],
-            recognizedElementStore: store, modeState: mode,
+            recognizedElementStore: store, policy: mode.snapshot,
             promptUser: { await prompts.ask($0) }
         )
         var sdkKey = request()
@@ -284,9 +285,9 @@ final class DatadogApprovalTests: XCTestCase {
     }
 
     func testDefaultServiceConsentPersistenceAndStrictMode() async throws {
-        let mode = ApprovalModeState()
+        let mode = TestApprovalPolicy()
         let prompts = DatadogPromptRecorder()
-        let service = try ApprovalService(recognizedElementStore: store, modeState: mode,
+        let service = try ApprovalService(recognizedElementStore: store, policy: mode.snapshot,
                                           promptUser: { await prompts.ask($0) })
         var r = request()
         // Exercise the normal header-masking path, not just the engine in isolation.
@@ -302,7 +303,7 @@ final class DatadogApprovalTests: XCTestCase {
         XCTAssertTrue(try store.elements(type: .autoApprovedSecretRequest).isEmpty)
 
         await prompts.setAction(.deny)
-        let restarted = try ApprovalService(recognizedElementStore: store, modeState: mode,
+        let restarted = try ApprovalService(recognizedElementStore: store, policy: mode.snapshot,
                                             promptUser: { await prompts.ask($0) })
         await assertDecision(restarted, r, true)
         mode.select(.strict)

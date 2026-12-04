@@ -1,6 +1,7 @@
 import XCTest
 @testable import vzm
 
+@ApprovalExecutor
 final class EngineActivityTests: XCTestCase {
     @MainActor
     func testOverlayPreferenceDefaultsOnAndPersists() {
@@ -97,7 +98,7 @@ final class EngineActivityTests: XCTestCase {
         activity.start()
         let service = try ApprovalService(
             denyRules: [], engines: [NpmApprovalEngine()], recognizedElementStore: recognized,
-            modeState: ApprovalModeState(), engineActivity: activity,
+            policy: TestApprovalPolicy().snapshot, engineActivity: activity,
             promptUser: { _ in .approveEngine }
         )
         let request = ProxyApprovalRequest(
@@ -117,12 +118,12 @@ final class EngineActivityTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let recognized = try RecognizedElementStore(directoryURL: directory)
-        let mode = ApprovalModeState()
+        let mode = TestApprovalPolicy()
         let activity = EngineActivityStore()
         let engine = ActivityTestEngine()
         let service = try ApprovalService(
             denyRules: [], engines: [engine], recognizedElementStore: recognized,
-            modeState: mode, engineActivity: activity,
+            policy: mode.snapshot, engineActivity: activity,
             promptUser: { _ in .approveOnce }
         )
         var request = ProxyApprovalRequest(
@@ -176,7 +177,7 @@ final class EngineActivityTests: XCTestCase {
 
         let deniedService = try ApprovalService(
             denyRules: [ActivityTestDenyRule()], engines: [engine], recognizedElementStore: recognized,
-            modeState: mode, engineActivity: activity,
+            policy: mode.snapshot, engineActivity: activity,
             promptUser: { _ in XCTFail("Hard denials must not prompt"); return .approveOnce }
         )
         request.type = "REQUEST"

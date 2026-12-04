@@ -38,9 +38,9 @@ func isAllowedRawTCPDestinationAddr(addr netip.Addr) bool {
 // No upstream DNS lookup, socket, or payload forwarding happens until this
 // particular connection is approved. TCP_CONNECT is always one-shot in vzm,
 // even for known domains and in Approve Everything mode.
-func (n *virtualNetwork) serveRawTCP(conn net.Conn, host, port string) error {
+func (n *virtualNetwork) serveRawTCP(ctx context.Context, conn net.Conn, host, port string) error {
 	target := net.JoinHostPort(host, port)
-	if !askForApprovalContext(n.ctx, approvalRequest{
+	if !askForApprovalContext(ctx, approvalRequest{
 		Type: "TCP_CONNECT", Domain: host, Method: "CONNECT", URL: target,
 	}).Approved {
 		return nil
@@ -48,12 +48,12 @@ func (n *virtualNetwork) serveRawTCP(conn net.Conn, host, port string) error {
 
 	// This dialer checks the resolved address, allowing private/VPN databases
 	// but still rejecting loopback, link-local, and other unsafe destinations.
-	upstream, err := n.dialRawTCP(n.ctx, "tcp", target)
+	upstream, err := n.dialRawTCP(ctx, "tcp", target)
 	if err != nil {
 		return err
 	}
 	defer upstream.Close()
-	stop := context.AfterFunc(n.ctx, func() { upstream.Close() })
+	stop := context.AfterFunc(ctx, func() { upstream.Close() })
 	defer stop()
 
 	return tunnelConnections(conn, conn, upstream, upstream)

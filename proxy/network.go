@@ -56,8 +56,11 @@ type virtualNetwork struct {
 	slots     chan struct{}
 	closeOnce sync.Once
 	activity  networkActivity
+	lifetime  networkLifetime
 	// Set before Run; defaults to the policy-enforcing host dialer.
-	dialRawTCP func(context.Context, string, string) (net.Conn, error)
+	dialRawTCP      func(context.Context, string, string) (net.Conn, error)
+	dialOpenTCP     func(context.Context, string, string) (net.Conn, error)
+	queryConnection func(context.Context, string, string) approvalResponse
 }
 
 func networkFromFD(fd int) (*virtualNetwork, error) {
@@ -85,8 +88,11 @@ func newVirtualNetwork(wire io.ReadWriteCloser) (*virtualNetwork, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &virtualNetwork{
 		wire: wire, dns: newSyntheticDNS(), ctx: ctx, cancel: cancel,
-		slots:      make(chan struct{}, maxNetworkConnections),
-		dialRawTCP: rawTCPDialer.DialContext,
+		lifetime:        networkLifetime{required: true},
+		queryConnection: queryConnection,
+		slots:           make(chan struct{}, maxNetworkConnections),
+		dialRawTCP:      rawTCPDialer.DialContext,
+		dialOpenTCP:     dialOpenTCPContext,
 		// ethernet.Endpoint subtracts the Ethernet header from the underlying MTU.
 		link: channel.New(256, networkMTU+header.EthernetMinimumSize, tcpip.LinkAddress(gatewayMAC)),
 		stack: stack.New(stack.Options{
@@ -151,9 +157,11 @@ func (n *virtualNetwork) acceptTCP(r *tcp.ForwarderRequest) {
 	if !n.startWorker(func() {
 		defer func() { <-n.slots }()
 		id := r.ID()
-		// Port 443 is always intercepted HTTPS, never an opaque tunnel.
-		// All other ports use one-shot raw TCP approval before any host dial.
-		isHTTPS := id.LocalPort == 443
+		ctx, lifetimeErr := n.lifetime.current(n.ctx)
+		if lifetimeErr != nil {
+			r.Complete(true)
+			return
+		}
 		if id.LocalPort == 0 {
 			r.Complete(true)
 			return
@@ -161,16 +169,38 @@ func (n *virtualNetwork) acceptTCP(r *tcp.ForwarderRequest) {
 		targetIP := id.LocalAddress.String()
 		host, synthetic := n.dns.hostname(targetIP)
 		if !synthetic {
+			host = targetIP
+		}
+		port := strconv.Itoa(int(id.LocalPort))
+		decision := n.queryConnection(ctx, host, port)
+		if !decision.Approved || ctx.Err() != nil {
+			r.Complete(true)
+			return
+		}
+		isHTTPS := decision.Intercept
+		if decision.Open {
+			ctx = context.WithValue(ctx, openNetworkContextKey{}, true)
+		}
+		if !synthetic {
 			addr, err := netip.ParseAddr(targetIP)
+			if err != nil {
+				r.Complete(true)
+				return
+			}
 			allowed := isAllowedRawTCPDestinationAddr
 			if isHTTPS {
 				allowed = isAllowedDestinationAddr
 			}
-			if err != nil || !allowed(addr) {
+			if decision.Open {
+				interfaces, interfaceErr := hostInterfacePrefixes()
+				if interfaceErr != nil || checkOpenDestination(netip.AddrPortFrom(addr, id.LocalPort), interfaces) != nil {
+					r.Complete(true)
+					return
+				}
+			} else if !allowed(addr) {
 				r.Complete(true)
 				return
 			}
-			host = targetIP
 		}
 		var wq waiter.Queue
 		ep, err := r.CreateEndpoint(&wq)
@@ -180,13 +210,16 @@ func (n *virtualNetwork) acceptTCP(r *tcp.ForwarderRequest) {
 		}
 		conn := gonet.NewTCPConn(&wq, ep)
 		defer conn.Close()
-		stop := context.AfterFunc(n.ctx, func() { conn.Close() })
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
 		defer stop()
-		port := strconv.Itoa(int(id.LocalPort))
 		measured := &activityConn{Conn: conn, activity: &n.activity}
 		if isHTTPS {
-			serveTransparentTLS(n.ctx, measured, host, port)
-		} else if err := n.serveRawTCP(measured, host, port); err != nil && n.ctx.Err() == nil {
+			serveTransparentTLS(ctx, measured, host, port)
+		} else if decision.Open {
+			if err := n.serveOpenTCP(ctx, measured, host, port); err != nil && ctx.Err() == nil {
+				log.Printf("open TCP to %s:%s failed: %v", host, port, err)
+			}
+		} else if err := n.serveRawTCP(ctx, measured, host, port); err != nil && ctx.Err() == nil {
 			log.Printf("raw TCP to %s:%s failed: %v", host, port, err)
 		}
 	}) {
@@ -204,6 +237,9 @@ func (n *virtualNetwork) Run(ctx context.Context) error {
 	defer wake()
 	if controlUnixPath != "" {
 		n.startWorker(n.reportActivity)
+	}
+	if n.lifetime.required {
+		n.startWorker(n.watchRevocations)
 	}
 	n.startWorker(n.serveDNSUDP)
 	n.startWorker(n.serveDNSTCP)

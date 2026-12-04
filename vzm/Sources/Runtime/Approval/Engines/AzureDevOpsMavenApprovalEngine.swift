@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 
 final class AzureDevOpsMavenApprovalEngine: BaseApprovalEngine {
+    override var interceptInOpen: Set<String> { ["pkgs.dev.azure.com"] }
     override var name: String { "AzureDevOpsMaven" }
     override var activityGroup: EngineActivityGroup? { .packages }
 

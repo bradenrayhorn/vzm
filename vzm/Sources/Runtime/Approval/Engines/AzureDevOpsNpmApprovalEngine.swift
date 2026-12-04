@@ -3,6 +3,7 @@ import Foundation
 /// In-memory header/secret consent reusable across matching feeds in Auto
 /// (unlike Maven's persisted per-feed consent).
 final class AzureDevOpsNpmApprovalEngine: BaseApprovalEngine {
+    override var interceptInOpen: Set<String> { ["pkgs.dev.azure.com"] }
     override var name: String { "AzureDevOpsNpm" }
     override var activityGroup: EngineActivityGroup? { .packages }
 

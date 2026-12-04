@@ -13,20 +13,21 @@ private actor OpenRouterPromptRecorder {
     }
 }
 
+@ApprovalExecutor
 final class OpenRouterApprovalTests: XCTestCase {
     private var directory: URL!
     private var store: RecognizedElementStore!
-    private var mode: ApprovalModeState!
+    private var mode: TestApprovalPolicy!
     private var prompts: OpenRouterPromptRecorder!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         store = try RecognizedElementStore(directoryURL: directory)
-        mode = ApprovalModeState()
+        mode = TestApprovalPolicy()
         prompts = OpenRouterPromptRecorder()
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         try FileManager.default.removeItem(at: directory)
     }
 
@@ -89,7 +90,7 @@ final class OpenRouterApprovalTests: XCTestCase {
 
     private func service() throws -> ApprovalService {
         let prompts = self.prompts!
-        return try ApprovalService(recognizedElementStore: store, modeState: mode,
+        return try ApprovalService(recognizedElementStore: store, policy: mode.snapshot,
                                    promptUser: { await prompts.ask($0) })
     }
 

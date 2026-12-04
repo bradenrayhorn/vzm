@@ -60,19 +60,20 @@ private actor ControlledPresenter {
     }
 }
 
+@ApprovalExecutor
 final class ApprovalQueueTests: XCTestCase {
     private var directory: URL!
     private var store: RecognizedElementStore!
-    private var mode: ApprovalModeState!
+    private var mode: TestApprovalPolicy!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         store = try RecognizedElementStore(directoryURL: directory)
-        mode = ApprovalModeState()
+        mode = TestApprovalPolicy()
         mode.select(.strict)
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         try FileManager.default.removeItem(at: directory)
     }
 
@@ -84,7 +85,7 @@ final class ApprovalQueueTests: XCTestCase {
     private func service(_ presenter: ControlledPresenter, observer: QueueObserver = QueueObserver(),
                          limit: Int = 64) throws -> ApprovalService {
         try ApprovalService(denyRules: [observer], engines: [], recognizedElementStore: store,
-                            modeState: mode, maxPendingApprovals: limit,
+                            policy: mode.snapshot, maxPendingApprovals: limit,
                             promptUser: { await presenter.ask($0) })
     }
 
@@ -228,9 +229,10 @@ final class ApprovalQueueTests: XCTestCase {
 
     private func controlChannel(service: ApprovalService, completed: XCTestExpectation) async throws -> NIOAsyncTestingChannel {
         let channel = NIOAsyncTestingChannel()
+        let settings = PolicyStore()
         try await channel.eventLoop.submit {
             let recorder = ProxyActivityRecorder(eventLoop: channel.eventLoop, monitor: ProxyActivityMonitor())
-            try channel.pipeline.syncOperations.addHandler(ApprovalControlHandler(activityRecorder: recorder, approve: {
+            try channel.pipeline.syncOperations.addHandler(ProxyControlHandler(settings: settings, activityRecorder: recorder, approve: {
                 let result = await service.askForApproval(request: $0)
                 completed.fulfill()
                 return result

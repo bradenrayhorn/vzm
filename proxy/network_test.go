@@ -62,6 +62,11 @@ func newTestGuest(t *testing.T, configure ...func(*virtualNetwork)) *testGuest {
 		unix.Close(fds[1])
 		t.Fatal(err)
 	}
+	// Most tests inject setup decisions instead of a live revocation subscription.
+	host.lifetime.required = false
+	host.queryConnection = func(_ context.Context, _ string, port string) approvalResponse {
+		return approvalResponse{Approved: true, Intercept: port == "443"}
+	}
 	for _, apply := range configure {
 		apply(host)
 	}

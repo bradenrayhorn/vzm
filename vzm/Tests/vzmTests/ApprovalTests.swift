@@ -37,6 +37,14 @@ private final class DenyRuleObserver: DenyRule {
 }
 
 private final class TestPatternEngine: PatternApprovalEngine {
+    var didEvaluate: ((ProxyApprovalRequest) -> Void)?
+
+    override func evaluate(_ request: ProxyApprovalRequest) -> EngineEvaluation {
+        let result = super.evaluate(request)
+        didEvaluate?(request)
+        return result
+    }
+
     override func matches(_ request: ProxyApprovalRequest) -> Bool {
         return request.type == "REQUEST" && request.method == "GET"
             && request.body == nil && request.secrets.isEmpty
@@ -80,20 +88,21 @@ private actor AsyncSignal {
     }
 }
 
+@ApprovalExecutor
 final class ApprovalTests: XCTestCase {
     private var directory: URL!
     private var store: RecognizedElementStore!
-    private var mode: ApprovalModeState!
+    private var mode: TestApprovalPolicy!
     private var prompts: PromptRecorder!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         store = try RecognizedElementStore(directoryURL: directory)
-        mode = ApprovalModeState()
+        mode = TestApprovalPolicy()
         prompts = PromptRecorder()
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         try FileManager.default.removeItem(at: directory)
     }
 
@@ -108,7 +117,7 @@ final class ApprovalTests: XCTestCase {
     func testTemporarySecretOptInRequiresEveryExplicitHost() async throws {
         let prompts = self.prompts!
         let service = try ApprovalService(
-            denyRules: [], engines: [], recognizedElementStore: store, modeState: mode,
+            denyRules: [], engines: [], recognizedElementStore: store, policy: mode.snapshot,
             secretMetadata: { [
                 StoredSecret(name: "allowed", hosts: ["example.com"]),
                 StoredSecret(name: "other", hosts: ["other.com"]),
@@ -154,14 +163,14 @@ final class ApprovalTests: XCTestCase {
         mode.setAllowSecrets(true)
         let denied = try ApprovalService(
             denyRules: [DenyRuleObserver(matches: true) { _ in }], engines: [],
-            recognizedElementStore: store, modeState: mode,
+            recognizedElementStore: store, policy: mode.snapshot,
             secretMetadata: { [StoredSecret(name: "s", hosts: ["example.com"])] },
             promptUser: { _ in XCTFail("Hard denial must not prompt"); return .approveOnce }
         )
         let deniedResult = await denied.askForApproval(request: r)
         XCTAssertFalse(deniedResult)
         let unavailable = try ApprovalService(
-            denyRules: [], engines: [], recognizedElementStore: store, modeState: mode,
+            denyRules: [], engines: [], recognizedElementStore: store, policy: mode.snapshot,
             secretMetadata: { throw SecretStore.Error.invalidMetadata("s") },
             promptUser: { await prompts.ask($0) }
         )
@@ -217,7 +226,7 @@ final class ApprovalTests: XCTestCase {
         let prompts = self.prompts!
         return try ApprovalService(
             denyRules: denyRules, engines: engines, recognizedElementStore: store,
-            modeState: mode, promptUser: { await prompts.ask($0) }
+            policy: mode.snapshot, promptUser: { await prompts.ask($0) }
         )
     }
 
@@ -367,22 +376,6 @@ final class ApprovalTests: XCTestCase {
         XCTAssertEqual(approval.evaluationCount, 0)
         let presentations = await prompts.presentations
         XCTAssertTrue(presentations.isEmpty)
-    }
-
-    func testModeTransitionsAndExpiration() {
-        let now = Date()
-        XCTAssertEqual(mode.current(now: now), .auto)
-        mode.select(.strict)
-        XCTAssertEqual(mode.current(now: now.addingTimeInterval(100_000)), .strict)
-        mode.select(.approveEverything(until: now.addingTimeInterval(60)))
-        XCTAssertEqual(mode.current(now: now), .approveEverything(until: now.addingTimeInterval(60)))
-        XCTAssertEqual(mode.current(now: now.addingTimeInterval(60)), .auto)
-        mode.select(.approveEverything(until: now.addingTimeInterval(60)))
-        mode.select(.strict)
-        XCTAssertEqual(mode.current(now: now.addingTimeInterval(61)), .strict)
-        mode.select(.auto)
-        XCTAssertEqual(mode.current(), .auto)
-        XCTAssertEqual(ApprovalModeState().current(), .auto)
     }
 
     func testAcceptMediaTypesAndQualityValues() {
@@ -1938,7 +1931,7 @@ final class ApprovalTests: XCTestCase {
         let prompts = self.prompts!
         let service = try ApprovalService(
             denyRules: [observer], engines: [engine], recognizedElementStore: store,
-            modeState: mode, promptUser: { request in
+            policy: mode.snapshot, promptUser: { request in
                 await promptStarted.signal()
                 await releasePrompt.wait()
                 return await prompts.ask(request)
@@ -2158,15 +2151,16 @@ final class ApprovalTests: XCTestCase {
         var secondRequest = r
         secondRequest.id = UUID().uuidString
         let secondID = secondRequest.id
-        let observer = DenyRuleObserver { request in
+        // Wait for the initial engine decision before changing policy and consent.
+        engine.didEvaluate = { request in
             if request.id == secondID {
                 Task { await secondEvaluated.signal() }
             }
         }
         let prompts = self.prompts!
         let service = try ApprovalService(
-            denyRules: [observer], engines: [engine], recognizedElementStore: store,
-            modeState: mode, promptUser: { request in
+            denyRules: [], engines: [engine], recognizedElementStore: store,
+            policy: mode.snapshot, promptUser: { request in
                 await promptStarted.signal()
                 await releasePrompt.wait()
                 return await prompts.ask(request)

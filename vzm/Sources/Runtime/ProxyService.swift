@@ -69,6 +69,8 @@ final class ProxyService {
         try await activityRecorder.eventLoop.submit { activityRecorder.start() }.get()
         await ProxyActivityCoordinator.shared.attach(monitor: activityMonitor, vmName: vmName)
         controlChannel = try await startApprovalControlSocket()
+        let domains = await ApprovalService.shared.interceptDomainsInOpen()
+        await PolicyStore.shared.configure(domains: domains)
 
         let process = Process()
         process.executableURL = proxyExecutableURL
@@ -133,6 +135,8 @@ final class ProxyService {
             return
         }
         stopped = true
+        await PolicyStore.shared.detach()
+        await PolicyViewModel.shared.closeWindow()
         let activityRecorder = self.activityRecorder
         try? await activityRecorder.eventLoop.submit { activityRecorder.stop() }.get()
         await ProxyActivityCoordinator.shared.detach()
@@ -179,9 +183,12 @@ final class ProxyService {
 
     private func startApprovalControlSocket() async throws -> Channel {
         let activityRecorder = self.activityRecorder
+        let settings = PolicyStore.shared
         let channel = try await ServerBootstrap(group: activityRecorder.eventLoop)
             .childChannelInitializer { channel in
-                channel.pipeline.addHandler(ApprovalControlHandler(activityRecorder: activityRecorder))
+                channel.pipeline.addHandler(
+                    ProxyControlHandler(settings: settings, activityRecorder: activityRecorder)
+                )
             }
             .bind(unixDomainSocketPath: controlSocketURL.path, cleanupExistingSocketFile: true)
             .get()
@@ -191,7 +198,8 @@ final class ProxyService {
 
     private func waitForReady() async throws {
         for _ in 0..<100 {
-            if FileManager.default.fileExists(atPath: gitSocketURL.path),
+            if await PolicyStore.shared.isConnected,
+               FileManager.default.fileExists(atPath: gitSocketURL.path),
                let data = try? Data(contentsOf: caCertificateURL),
                !data.isEmpty {
                 caPEM = data
@@ -201,7 +209,7 @@ final class ProxyService {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
 
-        throw ProxyServiceError.proxyNotReady("missing \(gitSocketURL.path) or \(caCertificateURL.path)")
+        throw ProxyServiceError.proxyNotReady("missing Git listener, CA certificate, or revocation connection")
     }
 
     private static func locateProxyExecutable() throws -> URL {
@@ -334,22 +342,48 @@ private func resolveSecretSubstitutions(for request: ProxyApprovalRequest) throw
     return substitutions
 }
 
-final class ApprovalControlHandler: ChannelInboundHandler {
+/// Frames and decodes each control message once, then dispatches by type.
+final class ProxyControlHandler: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
+    private enum Message: Decodable {
+        case subscribe
+        case network(ProxyApprovalRequest)
+        case activity(ProxyNetworkActivity)
+        case approval(ProxyApprovalRequest)
+
+        private enum CodingKeys: String, CodingKey { case type }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "NETWORK_SUBSCRIBE": self = .subscribe
+            case "NETWORK_CONNECT", "NETWORK_PRIVATE_ENDPOINT": self = .network(try ProxyApprovalRequest(from: decoder))
+            case "NETWORK_ACTIVITY": self = .activity(try ProxyNetworkActivity(from: decoder))
+            case "REQUEST", "CONNECT", "GIT", "TCP_CONNECT", "WEBSOCKET":
+                self = .approval(try ProxyApprovalRequest(from: decoder))
+            default:
+                throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "Unknown control message type")
+            }
+        }
+    }
+
     private var buffer: ByteBuffer?
     private var handled = false
+    private let settings: PolicyStore
     private let activityRecorder: ProxyActivityRecorder
     private let approve: (ProxyApprovalRequest) async -> Bool
     private var approvalTask: Task<Void, Never>?
 
     init(
+        settings: PolicyStore,
         activityRecorder: ProxyActivityRecorder,
         approve: @escaping (ProxyApprovalRequest) async -> Bool = {
             await ApprovalService.shared.askForApproval(request: $0)
         }
     ) {
+        self.settings = settings
         self.activityRecorder = activityRecorder
         self.approve = approve
     }
@@ -363,32 +397,62 @@ final class ApprovalControlHandler: ChannelInboundHandler {
         var buffer = self.buffer ?? context.channel.allocator.buffer(capacity: chunk.readableBytes)
         buffer.writeBuffer(&chunk)
 
+        guard buffer.readableBytes <= 1 << 20 else {
+            context.close(promise: nil)
+            return
+        }
         guard let newlineIndex = buffer.readableBytesView.firstIndex(of: 10) else {
             self.buffer = buffer
             return
         }
-
-        let length = newlineIndex - buffer.readerIndex
-        let requestData = buffer.readBytes(length: length).map { Data($0) }
+        let bytes = buffer.readBytes(length: newlineIndex - buffer.readerIndex) ?? []
         self.buffer = nil
         handled = true
-
-        guard let requestData else {
+        guard let message = try? JSONDecoder().decode(Message.self, from: Data(bytes)) else {
             context.close(promise: nil)
             return
         }
-        if let activity = try? JSONDecoder().decode(ProxyNetworkActivity.self, from: requestData),
-           activity.type == "NETWORK_ACTIVITY" {
+        switch message {
+        case .subscribe:
+            let channel = context.channel
+            Task { @ApprovalExecutor in settings.subscribe(channel) }
+        case .network(let request):
+            handleNetworkQuery(request, context: context)
+        case .activity(let activity):
             activityRecorder.recordUpload(bytes: max(0, activity.uploadBytes))
             activityRecorder.recordDownload(bytes: max(0, activity.downloadBytes))
             context.close(promise: nil)
-            return
+        case .approval(let request):
+            handleApproval(request, context: context)
         }
-        guard let request = try? JSONDecoder().decode(ProxyApprovalRequest.self, from: requestData) else {
+    }
+
+    private func sendResponse<Response: Encodable>(_ response: Response, context: ChannelHandlerContext) {
+        guard context.channel.isActive, let data = try? JSONEncoder().encode(response) else {
             context.close(promise: nil)
             return
         }
+        var output = context.channel.allocator.buffer(capacity: data.count + 1)
+        output.writeBytes(data)
+        output.writeInteger(UInt8(10))
+        context.writeAndFlush(wrapOutboundOut(output)).whenComplete { _ in context.close(promise: nil) }
+    }
 
+    private func handleNetworkQuery(_ request: ProxyApprovalRequest, context: ChannelHandlerContext) {
+        let promise = context.eventLoop.makePromise(of: ProxyNetworkDecision.self)
+        promise.futureResult.whenSuccess { decision in
+            self.sendResponse(decision, context: context)
+        }
+        Task { @ApprovalExecutor in
+            var decision = request.type == "NETWORK_CONNECT"
+                ? settings.connectionDecision(host: request.domain, port: request.url)
+                : ProxyNetworkDecision(approved: settings.permitsPrivateEndpoint(request.url))
+            decision.id = request.id
+            promise.succeed(decision)
+        }
+    }
+
+    private func handleApproval(_ request: ProxyApprovalRequest, context: ChannelHandlerContext) {
         // Count every decoded approval attempt exactly once, before waiting
         // for a decision (including auto-approvals and denials).
         activityRecorder.recordAttempt()
@@ -399,17 +463,7 @@ final class ApprovalControlHandler: ChannelInboundHandler {
         approvalPromise.futureResult.whenSuccess { response in
             guard self.approvalTask != nil, context.channel.isActive else { return }
             self.approvalTask = nil
-            guard let responseData = try? JSONEncoder().encode(response) else {
-                context.close(promise: nil)
-                return
-            }
-
-            var output = context.channel.allocator.buffer(capacity: responseData.count + 1)
-            output.writeBytes(responseData)
-            output.writeInteger(UInt8(10))
-            context.writeAndFlush(self.wrapOutboundOut(output)).whenComplete { _ in
-                context.close(promise: nil)
-            }
+            self.sendResponse(response, context: context)
         }
         approvalTask = Task {
             let approved = await approve(request)

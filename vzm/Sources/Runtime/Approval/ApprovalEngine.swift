@@ -3,6 +3,7 @@ import Foundation
 protocol ApprovalEngine {
     var name: String { get }
     var activityGroup: EngineActivityGroup? { get }
+    var interceptInOpen: Set<String> { get }
 
     func evaluate(_ request: ProxyApprovalRequest) -> EngineEvaluation
     func onEngineApproved(_ request: ProxyApprovalRequest)
@@ -10,6 +11,7 @@ protocol ApprovalEngine {
 
 extension ApprovalEngine {
     var activityGroup: EngineActivityGroup? { nil }
+    var interceptInOpen: Set<String> { [] }
 }
 
 /// A matching hard-deny rule blocks the request before any approval policy.
@@ -103,6 +105,8 @@ enum EnginePrompt {
 }
 
 open class BaseApprovalEngine: ApprovalEngine {
+    // Exact hostnames only. Empty means this engine does not require MITM in Open.
+    var interceptInOpen: Set<String> { [] }
     open var name: String { String(describing: Self.self) }
     var activityGroup: EngineActivityGroup? { nil }
 
