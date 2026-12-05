@@ -89,17 +89,17 @@ struct CreateDisk: ParsableCommand {
 
 struct Run: AsyncParsableCommand {
     @Argument var name: String
-    @Option(name: .long, help: "Number of virtual CPUs. Defaults to (\(VZConfiguration.defaultCPUCount)).")
-    var cpuCount: Int = VZConfiguration.defaultCPUCount
-    @Option(name: .long, help: "Memory size in GiB. Defaults to (\(VZConfiguration.defaultMemorySizeBytes / VMResources.gibibyte)).")
-    var memoryGB: UInt64 = VZConfiguration.defaultMemorySizeBytes / VMResources.gibibyte
+    @Option(name: .long, help: "Number of virtual CPUs.")
+    var cpuCount: Int? = nil
+    @Option(name: .long, help: "Memory size in GiB.")
+    var memoryGB: UInt64? = nil
 
     mutating func run() async throws {
-        guard cpuCount > 0 else {
+        if let cpuCount, cpuCount <= 0 {
             throw ValidationError("Invalid --cpu-count: must be greater than 0")
         }
 
-        guard memoryGB > 0 else {
+        if let memoryGB, memoryGB <= 0 {
             throw ValidationError("Invalid --memory-gb: must be greater than 0")
         }
 
@@ -111,7 +111,7 @@ struct Run: AsyncParsableCommand {
 
         let resources = VMResources(
             cpuCount: cpuCount,
-            memorySizeBytes: memoryGB * VMResources.gibibyte
+            memorySizeBytes: memoryGB.map { $0 * VMResources.gibibyte }
         )
         let runner = try await Runner(vmBundle: vm, rootBundle: root, resources: resources)
         try await runner.run()

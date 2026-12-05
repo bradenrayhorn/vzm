@@ -32,13 +32,17 @@ struct VMManifest: Codable {
     let sshPort: UInt16
     let shares: [VMShare]
     let disks: [VMDiskMount]
+    let cpuCount: UInt16?
+    let memoryGB: UInt16?
 
-    init(name: String, root: String, sshPort: UInt16, shares: [VMShare] = [], disks: [VMDiskMount] = []) {
+    init(name: String, root: String, sshPort: UInt16, cpuCount: UInt16, memoryGB: UInt16, shares: [VMShare] = [], disks: [VMDiskMount] = []) {
         self.name = name
         self.root = root
         self.sshPort = sshPort
         self.shares = shares
         self.disks = disks
+        self.cpuCount = cpuCount
+        self.memoryGB = memoryGB
     }
 
     enum CodingKeys: String, CodingKey {
@@ -47,6 +51,8 @@ struct VMManifest: Codable {
         case sshPort
         case shares
         case disks
+        case cpuCount
+        case memoryGB
     }
 
     init(from decoder: any Decoder) throws {
@@ -56,6 +62,8 @@ struct VMManifest: Codable {
         sshPort = try container.decode(UInt16.self, forKey: .sshPort)
         shares = try container.decodeIfPresent([VMShare].self, forKey: .shares) ?? []
         disks = try container.decodeIfPresent([VMDiskMount].self, forKey: .disks) ?? []
+        cpuCount = try container.decodeIfPresent(UInt16.self, forKey: .cpuCount)
+        memoryGB = try container.decodeIfPresent(UInt16.self, forKey: .memoryGB)
     }
 }
 
@@ -142,7 +150,7 @@ struct VMStore {
         try fileManager.createDirectory(at: vmDirectoryURL, withIntermediateDirectories: true)
         try ensureStateDisk(in: vmDirectoryURL)
 
-        let manifest = VMManifest(name: name, root: root, sshPort: sshPort, shares: shares, disks: disks)
+        let manifest = VMManifest(name: name, root: root, sshPort: sshPort, cpuCount: 4, memoryGB: 8, shares: shares, disks: disks)
         let manifestURL = vmDirectoryURL.appendingPathComponent("manifest.json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -8,8 +8,8 @@ enum RunnerError : Error {
 }
 
 struct VMResources {
-    let cpuCount: Int
-    let memorySizeBytes: UInt64
+    let cpuCount: Int?
+    let memorySizeBytes: UInt64?
 }
 
 enum VMRootScratchDisk {
@@ -58,7 +58,7 @@ class Runner {
 
     private var interruptCount = 0
 
-    init(vmBundle: StoredVM, rootBundle: RootBundle, resources: VMResources = .default) throws {
+    init(vmBundle: StoredVM, rootBundle: RootBundle, resources: VMResources) throws {
         self.vmBundle = vmBundle
         self.rootBundle = rootBundle
 
@@ -277,8 +277,8 @@ struct VZConfiguration {
         }
         configuration.storageDevices = storageDevices
         configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
-        configuration.cpuCount = resources.cpuCount
-        configuration.memorySize = resources.memorySizeBytes
+        configuration.cpuCount = vmBundle.manifest.cpuCount.map { Int($0) } ?? resources.cpuCount ?? VZConfiguration.defaultCPUCount
+        configuration.memorySize = vmBundle.manifest.memoryGB.map { UInt64($0) * VMResources.gibibyte } ?? resources.memorySizeBytes ?? VZConfiguration.defaultMemorySizeBytes
         configuration.networkDevices = [network.deviceConfiguration()]
         configuration.directorySharingDevices = vmBundle.manifest.shares.map { share in
             let sharedDirectory = VZSharedDirectory(url: URL(fileURLWithPath: share.hostPath), readOnly: false)
