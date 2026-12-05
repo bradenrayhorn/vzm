@@ -13,7 +13,7 @@
     extraGroups = [ "wheel" ];
     shell = pkgs.zsh;
     openssh.authorizedKeys.keys = [
-      "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMxUPJoiKdlvEq4+i4ZCl7lj1NOSgT7BsspqfgncdJKQVV5CKVZ1hnn/MNO4cAXRFOWjXkzowN+7mJZm8cVhP18="
+      "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBLadgHiwyx6HZM77xo5iRhX3hn+Dhpdgc9ldJ+HMDn3NlCdKUiGKomFBd+cda6bLfM7QE0wQfH0RD+LzIHy11KFtTJOgX+9pZCZULWOHbuLS1afAVpDhI4BDOi/RGb229w==" # personal
     ];
   };
 }
