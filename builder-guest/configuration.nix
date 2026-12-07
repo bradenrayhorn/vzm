@@ -18,7 +18,7 @@ in
   ];
 
   nixpkgs.hostPlatform = lib.mkDefault "aarch64-linux";
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 
   boot.loader.grub.enable = false;
   boot.loader.systemd-boot.enable = false;
@@ -172,6 +172,8 @@ in
   networking.hostName = "vzm-builder";
   networking.firewall.enable = true;
 
+  console.enable = false;
+  services.getty.enable = false;
   services.openssh.enable = false;
 
   systemd.services.vzm-builder = {
