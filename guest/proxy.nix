@@ -110,9 +110,7 @@ in
       '';
     };
 
-    systemd.user.extraConfig = ''
-      DefaultEnvironment=${systemdDefaultEnvironment}
-    '';
+    systemd.user.settings.Manager.DefaultEnvironment = systemdDefaultEnvironment;
 
     systemd.services.nix-daemon.environment = forcedCertProxyEnv;
     systemd.services.nix-daemon.wants = [
