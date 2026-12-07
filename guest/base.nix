@@ -76,8 +76,9 @@
   boot.kernelModules = [ ];
   boot.extraModulePackages = [ ];
 
-  # vm accessed over ssh, do not need console access
+  # Keep serial boot logs, but only allow logins over SSH.
   console.enable = false;
+  services.getty.enable = false;
 
   # Log kernel issues
   boot.kernel.sysctl."debug.exception-trace" = 1;
