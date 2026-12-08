@@ -297,7 +297,7 @@ struct VZConfiguration {
         let attachment = try VZDiskImageStorageDeviceAttachment(
             url: url,
             readOnly: false,
-            cachingMode: .automatic,
+            cachingMode: .cached,
             synchronizationMode: .fsync
         )
         let blockDevice = VZVirtioBlockDeviceConfiguration(attachment: attachment)

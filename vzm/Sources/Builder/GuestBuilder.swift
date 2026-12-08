@@ -286,7 +286,7 @@ final class GuestBuilder {
         let rootAttachment = try VZDiskImageStorageDeviceAttachment(
             url: rootDiskURL,
             readOnly: false,
-            cachingMode: .automatic,
+            cachingMode: .cached,
             synchronizationMode: .fsync
         )
         let rootDevice = VZVirtioBlockDeviceConfiguration(attachment: rootAttachment)

@@ -80,8 +80,13 @@
   console.enable = false;
   services.getty.enable = false;
 
-  # Log kernel issues
-  boot.kernel.sysctl."debug.exception-trace" = 1;
+  # Log kernel issues and stop on an oops instead of continuing with damaged state.
+  boot.kernel.sysctl = {
+    "debug.exception-trace" = 1;
+    "kernel.panic_on_oops" = 1;
+    # Stay halted so the panic output can be inspected before restarting the VM.
+    "kernel.panic" = 0;
+  };
   boot.consoleLogLevel = lib.mkDefault 7;
 
   nixpkgs.hostPlatform = lib.mkDefault "aarch64-linux";
