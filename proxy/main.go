@@ -804,23 +804,28 @@ func proxyWebSocketConnection(clientConn net.Conn, clientReader *bufio.Reader, i
 }
 
 func tunnelConnections(clientConn net.Conn, clientReader io.Reader, upstreamConn net.Conn, upstreamReader io.Reader) error {
-	errCh := make(chan error, 2)
+	done := make(chan error, 2)
 
-	go func() {
-		_, err := io.Copy(upstreamConn, clientReader)
-		closeWrite(upstreamConn)
-		errCh <- err
-	}()
+	copyDirection := func(dst net.Conn, src io.Reader) {
+		_, err := io.Copy(dst, src)
+		if err == nil {
+			// A half-close is normal; keep the other direction running.
+			closeWrite(dst)
+		} else {
+			// Unblock the other direction so the tunnel fails immediately
+			// instead of waiting for the peer to give up.
+			clientConn.Close()
+			upstreamConn.Close()
+		}
+		done <- err
+	}
 
-	go func() {
-		_, err := io.Copy(clientConn, upstreamReader)
-		closeWrite(clientConn)
-		errCh <- err
-	}()
+	go copyDirection(upstreamConn, clientReader)
+	go copyDirection(clientConn, upstreamReader)
 
 	var firstErr error
 	for i := 0; i < 2; i++ {
-		if err := <-errCh; err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
+		if err := <-done; err != nil && firstErr == nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
 			firstErr = err
 		}
 	}
