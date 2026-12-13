@@ -332,7 +332,8 @@ private func resolveSecretSubstitutions(for request: ProxyApprovalRequest) throw
     var substitutions: [String: String] = [:]
     for name in Set(request.secretNames) {
         guard let metadata = metadataByName[name] else {
-            throw SecretStore.Error.secretNotFound(name)
+            StandardError.writeLine("Secret not found: \(name)")
+            continue
         }
         guard metadata.permits(host: normalizedDomain) else {
             throw ProxySecretResolutionError.unauthorized(name, normalizedDomain)
