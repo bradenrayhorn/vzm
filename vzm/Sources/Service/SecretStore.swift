@@ -49,11 +49,14 @@ final class SecretStore {
     }
 
     func upsertSecret(named name: String, secret: String, hosts: [String]) throws {
+        try upsertData(named: name, data: Data(secret.utf8), hosts: hosts)
+    }
+
+    func upsertData(named name: String, data: Data, hosts: [String] = []) throws {
         let normalizedName = try normalizeName(name)
         let normalizedHosts = try normalizeHosts(hosts)
         let metadata = StoredSecret(name: normalizedName, hosts: normalizedHosts)
         let metadataData = try encoder.encode(metadata)
-        let secretData = Data(secret.utf8)
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -64,7 +67,7 @@ final class SecretStore {
         let attributes: [String: Any] = [
             kSecAttrLabel as String: normalizedName,
             kSecAttrGeneric as String: metadataData,
-            kSecValueData as String: secretData,
+            kSecValueData as String: data,
         ]
 
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
@@ -84,6 +87,14 @@ final class SecretStore {
     }
 
     func readSecret(named name: String) throws -> String {
+        let data = try readData(named: name)
+        guard let secret = String(data: data, encoding: .utf8) else {
+            throw Error.invalidMetadata(name)
+        }
+        return secret
+    }
+
+    func readData(named name: String) throws -> Data {
         let normalizedName = try normalizeName(name)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -97,10 +108,10 @@ final class SecretStore {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         switch status {
         case errSecSuccess:
-            guard let data = result as? Data, let secret = String(data: data, encoding: .utf8) else {
+            guard let data = result as? Data else {
                 throw Error.invalidMetadata(normalizedName)
             }
-            return secret
+            return data
         case errSecItemNotFound:
             throw Error.secretNotFound(normalizedName)
         default:

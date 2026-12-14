@@ -32,15 +32,17 @@ struct VMManifest: Codable {
     let sshPort: UInt16
     let shares: [VMShare]
     let disks: [VMDiskMount]
+    let secretMounts: [VMSecretMount]
     let cpuCount: UInt16?
     let memoryGB: UInt16?
 
-    init(name: String, root: String, sshPort: UInt16, cpuCount: UInt16, memoryGB: UInt16, shares: [VMShare] = [], disks: [VMDiskMount] = []) {
+    init(name: String, root: String, sshPort: UInt16, cpuCount: UInt16, memoryGB: UInt16, shares: [VMShare] = [], disks: [VMDiskMount] = [], secretMounts: [VMSecretMount] = []) {
         self.name = name
         self.root = root
         self.sshPort = sshPort
         self.shares = shares
         self.disks = disks
+        self.secretMounts = secretMounts
         self.cpuCount = cpuCount
         self.memoryGB = memoryGB
     }
@@ -51,6 +53,7 @@ struct VMManifest: Codable {
         case sshPort
         case shares
         case disks
+        case secretMounts
         case cpuCount
         case memoryGB
     }
@@ -62,8 +65,30 @@ struct VMManifest: Codable {
         sshPort = try container.decode(UInt16.self, forKey: .sshPort)
         shares = try container.decodeIfPresent([VMShare].self, forKey: .shares) ?? []
         disks = try container.decodeIfPresent([VMDiskMount].self, forKey: .disks) ?? []
+        secretMounts = try container.decodeIfPresent([VMSecretMount].self, forKey: .secretMounts) ?? []
         cpuCount = try container.decodeIfPresent(UInt16.self, forKey: .cpuCount)
         memoryGB = try container.decodeIfPresent(UInt16.self, forKey: .memoryGB)
+        try validateSecretMounts()
+    }
+
+    func validateSecretMounts() throws {
+        try VMSecretMount.validate(secretMounts)
+        for path in shares.map(\.mountPath) + disks.map(\.mountPath) {
+            // Normalize components lexically using guest (Linux) path semantics.
+            var components: [Substring] = []
+            for component in path.split(separator: "/") {
+                switch component {
+                case ".": break
+                case "..": _ = components.popLast()
+                default: components.append(component)
+                }
+            }
+            let normalized = "/" + components.joined(separator: "/")
+            if normalized == FileSecrets.mountPath || normalized.hasPrefix(FileSecrets.mountPath + "/") ||
+                (!secretMounts.isEmpty && normalized == "/") {
+                throw SecretMountError.conflictingMountPath(path)
+            }
+        }
     }
 }
 
@@ -136,13 +161,16 @@ struct VMStore {
         try fileManager.createDirectory(at: vmsDirectoryURL, withIntermediateDirectories: true)
     }
 
-    func createVM(named name: String, root: String, sshPort: UInt16, shares: [VMShare] = [], disks: [VMDiskMount] = []) throws -> URL {
+    func createVM(named name: String, root: String, sshPort: UInt16, shares: [VMShare] = [], disks: [VMDiskMount] = [], secretMounts: [VMSecretMount] = []) throws -> URL {
         do {
             _ = try rootStore.loadRoot(named: root)
         } catch RootStore.Error.rootDoesNotExist {
             throw Error.rootDoesNotExist(root)
         }
 
+        let manifest = VMManifest(name: name, root: root, sshPort: sshPort, cpuCount: 4, memoryGB: 8,
+                                  shares: shares, disks: disks, secretMounts: secretMounts)
+        try manifest.validateSecretMounts()
         try validateShares(shares)
         try validateDisks(disks)
 
@@ -150,7 +178,6 @@ struct VMStore {
         try fileManager.createDirectory(at: vmDirectoryURL, withIntermediateDirectories: true)
         try ensureStateDisk(in: vmDirectoryURL)
 
-        let manifest = VMManifest(name: name, root: root, sshPort: sshPort, cpuCount: 4, memoryGB: 8, shares: shares, disks: disks)
         let manifestURL = vmDirectoryURL.appendingPathComponent("manifest.json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

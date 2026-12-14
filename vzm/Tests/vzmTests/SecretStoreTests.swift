@@ -25,6 +25,21 @@ final class SecretStoreTests: XCTestCase {
         service = nil
     }
 
+    func testBinaryPayloadRoundTripInSeparateService() throws {
+        let isolatedStore = SecretStore(service: service + ".files")
+        let data = Data([0x20, 0x00, 0xff, 0x0a])
+        try isolatedStore.upsertData(named: "TOKEN", data: data)
+        defer { try? isolatedStore.removeSecret(named: "TOKEN") }
+        XCTAssertEqual(try isolatedStore.readData(named: "TOKEN"), data)
+        XCTAssertEqual(try isolatedStore.listSecrets().map(\.name), ["TOKEN"])
+        XCTAssertEqual(try store.readSecret(named: "TOKEN"), "unchanged-secret")
+        XCTAssertThrowsError(try isolatedStore.readSecret(named: "TOKEN"))
+
+        let replacement = Data(repeating: 0x0a, count: FileSecrets.maximumFileBytes)
+        try isolatedStore.upsertData(named: "TOKEN", data: replacement)
+        XCTAssertEqual(try isolatedStore.readData(named: "TOKEN"), replacement)
+    }
+
     func testAddNormalizesDeduplicatesAndSortsHosts() throws {
         try store.addHost("  A.Example.COM\n", toSecretNamed: " TOKEN ")
         try store.addHost("a.example.com", toSecretNamed: "TOKEN")

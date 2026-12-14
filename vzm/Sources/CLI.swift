@@ -16,6 +16,8 @@ struct Create: ParsableCommand {
     var share: [String] = []
     @Option(name: .long, help: "Repeatable disk mapping in the form DISK_NAME:GUEST_MOUNT_PATH")
     var disk: [String] = []
+    @Option(name: .long, help: "Repeatable file secret: NAME or 'NAME=~/guest/path'.")
+    var secret: [String] = []
 
     mutating func run() throws {
         guard let parsedSSHPort = UInt16(sshPort) else {
@@ -26,9 +28,11 @@ struct Create: ParsableCommand {
             try parseShare(value, index: index)
         }
         let disks = try disk.map(parseDisk)
+        let secretMounts = try secret.map(VMSecretMount.init(argument:))
 
         let vmStore = try VMStore()
-        let createdURL = try vmStore.createVM(named: name, root: root, sshPort: parsedSSHPort, shares: shares, disks: disks)
+        let createdURL = try vmStore.createVM(named: name, root: root, sshPort: parsedSSHPort,
+                                             shares: shares, disks: disks, secretMounts: secretMounts)
         print("Created VM '\(name)' at \(createdURL.path)")
     }
 
@@ -121,7 +125,8 @@ struct Run: AsyncParsableCommand {
 struct Secret: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Manage secrets stored in the macOS Keychain.",
-        subcommands: [SecretAdd.self, SecretList.self, SecretRemove.self, SecretHost.self],
+        subcommands: [SecretAdd.self, SecretList.self, SecretRemove.self, SecretHost.self,
+                      SecretAddFile.self, SecretGetFile.self, SecretListFiles.self, SecretRemoveFile.self],
         defaultSubcommand: SecretList.self
     )
 }
@@ -158,6 +163,59 @@ struct SecretAdd: ParsableCommand {
         }
 
         return secret
+    }
+}
+
+struct SecretAddFile: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "add-file", abstract: "Store or replace a file secret from stdin.")
+
+    @Argument var name: String
+
+    mutating func run() throws {
+        try VMSecretMount.validateName(name)
+        var data = Data()
+        while data.count <= FileSecrets.maximumFileBytes {
+            let remaining = FileSecrets.maximumFileBytes + 1 - data.count
+            guard let chunk = try FileHandle.standardInput.read(upToCount: min(remaining, 8192)), !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
+        try FileSecrets.validateFile(data, named: name)
+        try SecretStore(service: FileSecrets.service).upsertData(named: name, data: data)
+        print("Stored file secret '\(name)'")
+    }
+}
+
+struct SecretGetFile: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "get-file", abstract: "Write a file secret's raw bytes to stdout.")
+
+    @Argument var name: String
+
+    mutating func run() throws {
+        try VMSecretMount.validateName(name)
+        let data = try SecretStore(service: FileSecrets.service).readData(named: name)
+        try FileHandle.standardOutput.write(contentsOf: data)
+    }
+}
+
+struct SecretListFiles: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "list-files", abstract: "List file secret names.")
+
+    mutating func run() throws {
+        for item in try SecretStore(service: FileSecrets.service).listSecrets() {
+            print(item.name)
+        }
+    }
+}
+
+struct SecretRemoveFile: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "rm-file", abstract: "Delete a file secret.")
+
+    @Argument var name: String
+
+    mutating func run() throws {
+        try VMSecretMount.validateName(name)
+        try SecretStore(service: FileSecrets.service).removeSecret(named: name)
+        print("Removed file secret '\(name)'")
     }
 }
 

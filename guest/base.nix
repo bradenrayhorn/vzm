@@ -15,6 +15,7 @@
     ./time.nix
     ./notifications.nix
     ./disks.nix
+    ./secret-mounts.nix
   ];
 
   nix.settings.experimental-features = [

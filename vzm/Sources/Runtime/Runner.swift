@@ -105,15 +105,24 @@ class Runner {
     func run() async throws {
         defer { rootScratchDisk.remove() }
 
+        let mounts = vmBundle.manifest.secretMounts
+        var secretFrame: Data?
+        if !mounts.isEmpty {
+            let store = SecretStore(service: FileSecrets.service)
+            secretFrame = try FileSecrets.makeFrame(for: mounts, read: store.readData(named:))
+        }
+
         let proxyService = try ProxyService(vmName: vmBundle.manifest.name, network: privateNetwork)
         var portExposureService: PortExposureService?
         var notificationService: NotificationService?
+        var secretMountService: SecretMountService?
 
         func stopRuntimeServices() async {
             VMLifecycleCoordinator.shared.detach()
             EngineActivityOverlayCoordinator.shared.detach()
             PortExposureCoordinator.shared.detach()
             notificationService?.stop()
+            secretMountService?.stop()
             await portExposureService?.stop()
             await proxyService.stop()
         }
@@ -143,6 +152,11 @@ class Runner {
                 throw RunnerError.vsockError(message: "Missing VZVirtioSocketDevice")
             }
 
+            if let frame = secretFrame {
+                secretMountService = SecretMountService(device: virtioDevice, frame: frame)
+                secretFrame = nil
+            }
+
             try proxyService.attach(to: virtioDevice)
 
             let exposureService = PortExposureService(virtioDevice: virtioDevice)
@@ -157,6 +171,7 @@ class Runner {
                 virtioDevice: virtioDevice,
                 label: "SSH forwarding"
             )
+            let mountStartup = secretMountService
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { @MainActor in
                     try await withTaskCancellationHandler {
@@ -166,9 +181,13 @@ class Runner {
                             self.stopDelegate.cancelWait()
                         }
                     }
+                    if let mountStartup, !mountStartup.isReady {
+                        throw SecretMountError.transportFailed
+                    }
                 }
 
                 group.addTask {
+                    try await mountStartup?.waitUntilReady()
                     try await sshListener.start()
                 }
 
@@ -313,16 +332,21 @@ struct VZConfiguration {
             "vzm.disk=\(disk.name):ext4:\(disk.mountPath)"
         }
 
+        let secretArguments = vmBundle.manifest.secretMounts.isEmpty ? [] : [FileSecrets.bootArgument]
+
         // eventually make serial console output optional
-        return ([rootBundle.manifest.commandLine, "console=hvc0"] + shareArguments + diskArguments)
+        return ([rootBundle.manifest.commandLine, "console=hvc0"] + shareArguments + diskArguments + secretArguments)
             .joined(separator: " ")
     }
 }
 
 class VMStopDelegate: NSObject, VZVirtualMachineDelegate {
     private var stopContinuation: CheckedContinuation<Void, Error>?
+    private var stopResult: Result<Void, Error>?
 
     func waitForStop() async throws {
+        try Task.checkCancellation()
+        if let stopResult { return try stopResult.get() }
         try await withCheckedThrowingContinuation { continuation in
             self.stopContinuation = continuation
         }
@@ -352,6 +376,7 @@ class VMStopDelegate: NSObject, VZVirtualMachineDelegate {
     }
 
     private func finish(_ result: Result<Void, Error>) {
+        stopResult = result
         guard let continuation = stopContinuation else {
             return
         }
