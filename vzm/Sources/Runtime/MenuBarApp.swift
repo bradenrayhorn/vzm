@@ -171,6 +171,8 @@ struct ApprovalModeMenuView: View {
                 Label("Strict", systemImage: policy.state.mode == .strict ? "checkmark.circle.fill" : "circle")
             }
         }
+        // These icons show which mode is active, so don't leave them to the menu's automatic label style.
+        .labelStyle(.titleAndIcon)
         .frame(minWidth: 280, alignment: .leading)
     }
 }
