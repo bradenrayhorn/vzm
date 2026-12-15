@@ -12,15 +12,19 @@ struct ApprovalPolicy: Equatable, Sendable {
     let mode: ApprovalMode
     let allowSecrets: Bool
     let revision: String
-    let endpoints: [String]
+    let openSessionID: String
+    let privateIPCandidates: [String]
+    let enabledPrivateIPs: Set<String>
     let error: String?
 
     init(mode: ApprovalMode = .auto, allowSecrets: Bool = false, revision: String = "",
-         endpoints: [String] = [], error: String? = nil) {
+         openSessionID: String = "", privateIPCandidates: [String] = [], enabledPrivateIPs: Set<String> = [], error: String? = nil) {
         self.mode = mode
         self.allowSecrets = allowSecrets
         self.revision = revision
-        self.endpoints = endpoints
+        self.openSessionID = openSessionID
+        self.privateIPCandidates = privateIPCandidates
+        self.enabledPrivateIPs = enabledPrivateIPs
         self.error = error
     }
 }

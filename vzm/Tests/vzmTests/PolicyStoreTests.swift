@@ -20,6 +20,13 @@ final class PolicyStoreTests: XCTestCase {
         return try RecognizedElementStore(directoryURL: directory)
     }
 
+    private func candidateFile() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory.appendingPathComponent("private-ip-candidates.json")
+    }
+
     func testModesAndSecretsHaveOneAuthorityEvenOffline() {
         let policy = PolicyStore()
         XCTAssertEqual(policy.mode, .auto)
@@ -136,31 +143,39 @@ final class PolicyStoreTests: XCTestCase {
     }
 
 
-    func testPrivateEndpointInput() throws {
-        XCTAssertEqual(try PolicyStore.resolve(endpoint: "192.168.1.1:54321"), ["192.168.1.1:54321"])
-        XCTAssertEqual(try PolicyStore.resolve(endpoint: " 10.1.2.3:5432\n"), ["10.1.2.3:5432"])
-        XCTAssertEqual(try PolicyStore.resolve(endpoint: "[fd00::2]:5432"), ["[fd00::2]:5432"])
-        for endpoint in ["", "10.1.2.3", ":5432", "10.1.2.3:", "10.1.2.3:0",
-                         "10.1.2.3:65536", "10.1.2.3:abc", "10.1.2.3:+123",
-                         "fd00::2:5432", "[fd00::2]", "[fd00::2]:", "127.0.0.1:5432"] {
-            XCTAssertThrowsError(try PolicyStore.resolve(endpoint: endpoint), endpoint)
+    func testPrivateIPInput() throws {
+        XCTAssertEqual(try PrivateIPAddress.parse(" 10.1.2.3\n"), "10.1.2.3")
+        XCTAssertEqual(try PrivateIPAddress.parse("::ffff:10.1.2.3"), "10.1.2.3")
+        XCTAssertEqual(try PrivateIPAddress.parse("FD00:0:0:0::2"), "fd00::2")
+        XCTAssertEqual(try PrivateIPAddress.parse("100.64.1.2"), "100.64.1.2")
+        for ip in ["", "db.example.com", "10.1.2.3:5432", "10.1.2.3/24", "10.1.2.3\0suffix",
+                   "[fd00::2]:5432", "fd00::2%en0", "127.0.0.1", "::ffff:127.0.0.1",
+                   "169.254.169.254", "1.1.1.1", "::1", "fe80::1"] {
+            XCTAssertThrowsError(try PrivateIPAddress.parse(ip), ip)
         }
     }
 
+    func testAmbiguousIPv4OctetsCannotCreateGrants() throws {
+        let file = try candidateFile()
+        let policy = PolicyStore()
+        defer { policy.detach() }
+        policy.configure(domains: [], candidateFile: file)
+        policy.select(.open)
 
-    func testPrivateEndpointResolutionPinsNumericAddresses() throws {
-        XCTAssertEqual(try PolicyStore.resolve(host: "10.1.2.3", port: 5432), ["10.1.2.3:5432"])
-        XCTAssertEqual(try PolicyStore.resolve(host: "fd00::2", port: 5432), ["[fd00::2]:5432"])
-        XCTAssertEqual(try PolicyStore.resolve(host: "100.64.1.2", port: 22), ["100.64.1.2:22"])
-        for ip in ["127.0.0.1", "169.254.169.254", "1.1.1.1", "::1", "fe80::1"] {
-            XCTAssertThrowsError(try PolicyStore.resolve(host: ip, port: 443))
+        for ip in ["010.0.0.1", "10.00.0.1", "10.0.01.1", "10.0.0.010", "::ffff:10.0.0.010"] {
+            XCTAssertThrowsError(try policy.addPrivateIP(ip, sessionID: policy.openSessionID), ip)
         }
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+        XCTAssertTrue(try PrivateIPCandidates(file: file).load().isEmpty)
+        XCTAssertEqual(try PrivateIPAddress.parse("10.0.0.10"), "10.0.0.10")
+        XCTAssertEqual(try PrivateIPAddress.parse("::ffff:10.0.0.10"), "10.0.0.10")
+        XCTAssertEqual(try PrivateIPAddress.parse("fd00:0001::0010"), "fd00:1::10")
     }
 
     func testChangesRevokeConnectionsWithoutPublishingOptions() async throws {
         let policy = PolicyStore()
         defer { policy.detach() }
-        policy.configure(domains: ["api.example.com"])
+        policy.configure(domains: ["api.example.com"], candidateFile: try candidateFile())
         let first = try await connect(policy)
         let initial = policy.revision
         policy.select(.open)
@@ -172,18 +187,16 @@ final class PolicyStoreTests: XCTestCase {
         XCTAssertNil(extra)
 
         let second = try await connect(policy)
-        let revision = policy.revision
-        policy.add(["10.1.2.3:5432"], revision: revision)
-        XCTAssertEqual(policy.endpoints, ["10.1.2.3:5432"])
+        try policy.addPrivateIP("10.1.2.3", sessionID: policy.openSessionID)
+        XCTAssertEqual(policy.snapshot().enabledPrivateIPs, ["10.1.2.3"])
         try await second.closeFuture.get()
-        policy.add(["10.1.2.4:5432"], revision: revision)
-        XCTAssertEqual(policy.endpoints, ["10.1.2.3:5432"], "Stale confirmations cannot grant access")
-        _ = try await connect(policy)
-        policy.remove("10.1.2.3:5432")
+        let third = try await connect(policy)
+        policy.setPrivateIP("10.1.2.3", enabled: false, sessionID: policy.openSessionID)
         XCTAssertFalse(policy.isConnected)
-        XCTAssertTrue(policy.endpoints.isEmpty)
-        policy.select(.auto)
-        XCTAssertTrue(policy.endpoints.isEmpty)
+        try await third.closeFuture.get()
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+        XCTAssertEqual(policy.snapshot().privateIPCandidates, ["10.1.2.3"])
+        _ = try await third.finish(acceptAlreadyClosed: true)
         _ = try await first.finish(acceptAlreadyClosed: true)
         _ = try await second.finish(acceptAlreadyClosed: true)
     }
@@ -243,26 +256,145 @@ final class PolicyStoreTests: XCTestCase {
         XCTAssertEqual(policy.mode, .auto)
     }
 
-    func testDestinationQueriesUseExactSessionGrants() async throws {
+    func testDestinationQueriesUseExactIPAcrossPorts() async throws {
         let policy = PolicyStore()
         defer { policy.detach() }
+        policy.configure(domains: [], candidateFile: try candidateFile())
         policy.select(.open)
-        XCTAssertFalse(policy.permitsPrivateEndpoint("1.1.1.1:443"))
-        policy.add(["10.1.2.3:5432", "[fd00::2]:5432", "100.64.0.1:80"], revision: policy.revision)
+        for ip in ["10.1.2.3", "FD00::2", "100.64.0.1"] {
+            try policy.addPrivateIP(ip, sessionID: policy.openSessionID)
+        }
+        XCTAssertFalse(policy.permitsPrivateEndpoint("10.1.2.3:443"))
         _ = try await connect(policy)
-        XCTAssertFalse(policy.permitsPrivateEndpoint("1.1.1.1:443"))
-        for address in ["10.1.2.3:5432", "[fd00::2]:5432", "100.64.0.1:80"] {
+        for address in ["10.1.2.3:5432", "10.1.2.3:443", "[fd00::2]:5432", "[FD00:0::2]:22",
+                        "[::ffff:10.1.2.3]:22", "100.64.0.1:80"] {
             XCTAssertTrue(policy.permitsPrivateEndpoint(address), address)
         }
-        for address in ["10.1.2.3:443", "10.1.2.4:5432", "[fd00::3]:5432", "100.64.0.2:80", "example.com:443", "bad", "1.1.1.1:0"] {
+        for address in ["10.1.2.4:5432", "[fd00::3]:5432", "100.64.0.2:80", "example.com:443",
+                        "fd00::2:22", "10.1.2.3:0", "10.1.2.3:65536", "10.1.2.3:+22"] {
             XCTAssertFalse(policy.permitsPrivateEndpoint(address), address)
         }
-        policy.remove("10.1.2.3:5432")
+        policy.setPrivateIP("10.1.2.3", enabled: false, sessionID: policy.openSessionID)
         _ = try await connect(policy)
         XCTAssertFalse(policy.permitsPrivateEndpoint("10.1.2.3:5432"))
         policy.select(.auto)
         _ = try await connect(policy)
-        XCTAssertFalse(policy.permitsPrivateEndpoint("1.1.1.1:443"))
+        XCTAssertFalse(policy.permitsPrivateEndpoint("[fd00::2]:5432"))
+    }
+
+    func testCandidatesPersistPerVMWithoutPersistingGrants() async throws {
+        let file = try candidateFile()
+        let policy = PolicyStore()
+        policy.configure(domains: [], candidateFile: file)
+        policy.select(.open)
+        try policy.addPrivateIP("FD00::2", sessionID: policy.openSessionID)
+        try policy.addPrivateIP("fd00:0::2", sessionID: policy.openSessionID)
+        XCTAssertEqual(policy.snapshot().privateIPCandidates, ["fd00::2"])
+        policy.select(.auto)
+        policy.select(.open)
+        XCTAssertEqual(policy.snapshot().privateIPCandidates, ["fd00::2"])
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+        policy.setPrivateIP("fd00::2", enabled: true, sessionID: policy.openSessionID)
+        XCTAssertEqual(policy.snapshot().enabledPrivateIPs, ["fd00::2"])
+        policy.configure(domains: [], candidateFile: try candidateFile())
+        XCTAssertTrue(policy.snapshot().privateIPCandidates.isEmpty)
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+        policy.detach()
+
+        let reopened = PolicyStore()
+        defer { reopened.detach() }
+        reopened.configure(domains: [], candidateFile: file)
+        reopened.select(.open)
+        XCTAssertEqual(reopened.snapshot().privateIPCandidates, ["fd00::2"])
+        XCTAssertTrue(reopened.snapshot().enabledPrivateIPs.isEmpty)
+        _ = try await connect(reopened)
+        XCTAssertFalse(reopened.permitsPrivateEndpoint("[fd00::2]:22"))
+        reopened.setPrivateIP("fd00::2", enabled: true, sessionID: reopened.openSessionID)
+        let granted = try await connect(reopened)
+        XCTAssertTrue(reopened.permitsPrivateEndpoint("[fd00::2]:22"))
+        reopened.forgetPrivateIP("fd00::2", sessionID: reopened.openSessionID)
+        try await granted.closeFuture.get()
+        XCTAssertTrue(reopened.snapshot().privateIPCandidates.isEmpty)
+        XCTAssertTrue(reopened.snapshot().enabledPrivateIPs.isEmpty)
+        XCTAssertTrue(try PrivateIPCandidates(file: file).load().isEmpty)
+        _ = try await connect(reopened)
+        XCTAssertFalse(reopened.permitsPrivateEndpoint("[fd00::2]:22"))
+    }
+
+    func testStalePrivateIPEditsCannotCrossOpenSessionsOrVMs() throws {
+        let policy = PolicyStore()
+        defer { policy.detach() }
+        policy.configure(domains: [], candidateFile: try candidateFile())
+        policy.select(.open)
+        let firstSession = policy.openSessionID
+        try policy.addPrivateIP("10.1.2.3", sessionID: firstSession)
+
+        policy.select(.auto)
+        policy.select(.open)
+        policy.setPrivateIP("10.1.2.3", enabled: true, sessionID: firstSession)
+        policy.forgetPrivateIP("10.1.2.3", sessionID: firstSession)
+        XCTAssertThrowsError(try policy.addPrivateIP("10.1.2.4", sessionID: firstSession))
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+        XCTAssertEqual(policy.snapshot().privateIPCandidates, ["10.1.2.3"])
+
+        let secondSession = policy.openSessionID
+        let otherFile = try candidateFile()
+        policy.configure(domains: [], candidateFile: otherFile)
+        XCTAssertThrowsError(try policy.addPrivateIP("10.1.2.4", sessionID: secondSession))
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+        XCTAssertTrue(try PrivateIPCandidates(file: otherFile).load().isEmpty)
+    }
+
+    func testPrivateIPEditsRequireOpenMode() throws {
+        let policy = PolicyStore()
+        defer { policy.detach() }
+        policy.configure(domains: [], candidateFile: try candidateFile())
+        policy.select(.open)
+        try policy.addPrivateIP("10.1.2.3", sessionID: policy.openSessionID)
+        try policy.addPrivateIP("10.1.2.4", sessionID: policy.openSessionID)
+        policy.setPrivateIP("10.1.2.3", enabled: false, sessionID: policy.openSessionID)
+        policy.setPrivateIP("10.1.2.4", enabled: false, sessionID: policy.openSessionID)
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+
+        policy.select(.auto)
+        XCTAssertThrowsError(try policy.addPrivateIP("10.1.2.5", sessionID: policy.openSessionID))
+        policy.setPrivateIP("10.1.2.3", enabled: true, sessionID: policy.openSessionID)
+        policy.forgetPrivateIP("10.1.2.4", sessionID: policy.openSessionID)
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+        XCTAssertEqual(policy.snapshot().privateIPCandidates, ["10.1.2.3", "10.1.2.4"])
+    }
+
+    func testFailedForgetStillRevokesAccess() async throws {
+        let file = try candidateFile()
+        let policy = PolicyStore()
+        defer { policy.detach() }
+        policy.configure(domains: [], candidateFile: file)
+        policy.select(.open)
+        try policy.addPrivateIP("10.1.2.3", sessionID: policy.openSessionID)
+        let channel = try await connect(policy)
+        XCTAssertTrue(policy.permitsPrivateEndpoint("10.1.2.3:443"))
+
+        try FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        policy.forgetPrivateIP("10.1.2.3", sessionID: policy.openSessionID)
+        XCTAssertFalse(policy.isConnected)
+        try await channel.closeFuture.get()
+        XCTAssertNotNil(policy.snapshot().error)
+        XCTAssertEqual(policy.snapshot().privateIPCandidates, ["10.1.2.3"])
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
+        _ = try await connect(policy)
+        XCTAssertFalse(policy.permitsPrivateEndpoint("10.1.2.3:443"))
+    }
+
+    func testFailedCandidateWriteDoesNotEnableAccess() throws {
+        let file = try candidateFile()
+        let policy = PolicyStore()
+        defer { policy.detach() }
+        policy.configure(domains: [], candidateFile: file)
+        policy.select(.open)
+        try FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        XCTAssertThrowsError(try policy.addPrivateIP("10.1.2.3", sessionID: policy.openSessionID))
+        XCTAssertTrue(policy.snapshot().privateIPCandidates.isEmpty)
+        XCTAssertTrue(policy.snapshot().enabledPrivateIPs.isEmpty)
     }
 
     func testDisconnectAndReplacementInvalidatePendingConsent() async throws {

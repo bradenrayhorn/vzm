@@ -39,32 +39,42 @@ final class PolicyViewModelTests: XCTestCase {
         XCTAssertFalse(model.state.allowSecrets)
     }
 
-    func testEndpointResultsAndErrorsComeFromActor() async throws {
+    func testPrivateIPCommandsComeFromActor() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let policy = PolicyStore()
+        await policy.configure(domains: [], candidateFile: directory.appendingPathComponent("candidates.json"))
         await policy.select(.open)
         let model = PolicyViewModel(store: policy)
         let initial = await policy.snapshot()
         try await eventually { model.state == initial }
 
-        let added = try await model.add("10.1.2.3:5432", revision: model.state.revision)
-        XCTAssertTrue(added)
+        try await model.addPrivateIP("10.1.2.3", sessionID: model.state.openSessionID)
         let granted = await policy.snapshot()
         try await eventually { model.state == granted }
-        XCTAssertEqual(model.state.endpoints, ["10.1.2.3:5432"])
+        XCTAssertEqual(model.state.privateIPCandidates, ["10.1.2.3"])
+        XCTAssertEqual(model.state.enabledPrivateIPs, ["10.1.2.3"])
 
-        model.remove("10.1.2.3:5432")
-        XCTAssertEqual(model.state.endpoints, ["10.1.2.3:5432"])
-        try await eventually { model.state.endpoints.isEmpty }
+        model.setPrivateIP("10.1.2.3", enabled: false, sessionID: model.state.openSessionID)
+        XCTAssertEqual(model.state.enabledPrivateIPs, ["10.1.2.3"])
+        try await eventually { model.state.enabledPrivateIPs.isEmpty }
+        XCTAssertEqual(model.state.privateIPCandidates, ["10.1.2.3"])
 
-        let revision = model.state.revision
+        model.forgetPrivateIP("10.1.2.3", sessionID: model.state.openSessionID)
+        try await eventually { model.state.privateIPCandidates.isEmpty }
+
         await policy.select(.strict)
-        let stale = try await model.add("10.1.2.4:5432", revision: revision)
-        XCTAssertFalse(stale)
+        do {
+            try await model.addPrivateIP("10.1.2.4", sessionID: model.state.openSessionID)
+            XCTFail("Adding an IP outside Open mode should fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Open mode"))
+        }
         let rejected = await policy.snapshot()
         try await eventually { model.state == rejected }
         XCTAssertEqual(model.state.mode, .strict)
-        XCTAssertTrue(model.state.endpoints.isEmpty)
-        XCTAssertNotNil(model.state.error)
+        XCTAssertTrue(model.state.privateIPCandidates.isEmpty)
     }
 
     func testRapidActorUpdatesConvergeOnLatestSnapshot() async throws {
@@ -76,7 +86,6 @@ final class PolicyViewModelTests: XCTestCase {
         let latest = await Task { @ApprovalExecutor in
             for _ in 0..<100 {
                 policy.select(.open)
-                policy.add(["10.1.2.3:5432"], revision: policy.revision)
                 policy.select(.auto)
             }
             policy.select(.strict)
@@ -84,6 +93,6 @@ final class PolicyViewModelTests: XCTestCase {
         }.value
         try await eventually { model.state == latest }
         XCTAssertEqual(model.state.mode, .strict)
-        XCTAssertTrue(model.state.endpoints.isEmpty)
+        XCTAssertTrue(model.state.enabledPrivateIPs.isEmpty)
     }
 }

@@ -108,7 +108,7 @@ func queryConnection(ctx context.Context, host, port string) approvalResponse {
 
 type openNetworkContextKey struct{}
 
-// Open requests cannot reuse an upstream socket after an endpoint grant changes.
+// Open requests cannot reuse an upstream socket after a private IP grant changes.
 var openOutboundClient = func() *http.Client {
 	transport := newOutboundTransport()
 	transport.DisableKeepAlives = true
@@ -174,7 +174,7 @@ func dialOpenTCPContext(ctx context.Context, network, address string) (net.Conn,
 		if err := checkOpenDestination(candidate, interfaces); err != nil {
 			return err
 		}
-		// Normalize mapped IPv4 before asking for an exact endpoint grant.
+		// Send the actual dial target; the host authorizes its IP, not its port.
 		candidate = netip.AddrPortFrom(candidate.Addr().Unmap(), candidate.Port())
 		if candidate.Addr().IsPrivate() || carrierGradeNATPrefix.Contains(candidate.Addr()) {
 			if !askForApprovalContext(ctx, approvalRequest{Type: "NETWORK_PRIVATE_ENDPOINT", URL: candidate.String()}).Approved {

@@ -30,6 +30,7 @@ final class ProxyService {
     private static let gitVsockPort: UInt32 = 4022
 
     private let vmName: String
+    private let candidateFile: URL
     private let network: PrivateNetwork
     private let proxyExecutableURL: URL
     private let runDirectoryURL: URL
@@ -53,8 +54,9 @@ final class ProxyService {
     private var timeListener: VZVirtioSocketListener?
     private var timeListenerDelegate: TimeVsockListenerDelegate?
 
-    init(vmName: String, network: PrivateNetwork) throws {
-        self.vmName = vmName
+    init(vm: StoredVM, network: PrivateNetwork) throws {
+        self.vmName = vm.manifest.name
+        self.candidateFile = vm.privateIPCandidatesURL
         self.network = network
         self.proxyExecutableURL = try Self.locateProxyExecutable()
         self.runDirectoryURL = try Self.createRunDirectory()
@@ -70,7 +72,7 @@ final class ProxyService {
         await ProxyActivityCoordinator.shared.attach(monitor: activityMonitor, vmName: vmName)
         controlChannel = try await startApprovalControlSocket()
         let domains = await ApprovalService.shared.interceptDomainsInOpen()
-        await PolicyStore.shared.configure(domains: domains)
+        await PolicyStore.shared.configure(domains: domains, candidateFile: candidateFile)
 
         let process = Process()
         process.executableURL = proxyExecutableURL

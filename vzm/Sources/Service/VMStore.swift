@@ -13,6 +13,7 @@ struct StoredVM {
 
     var stateImageURL: URL { directoryURL.appendingPathComponent(VMStateDisk.imageFileName) }
     var lockURL: URL { directoryURL.appendingPathComponent("in-use.lock") }
+    var privateIPCandidatesURL: URL { directoryURL.appendingPathComponent("private-ip-candidates.json") }
 }
 
 struct VMShare: Codable {

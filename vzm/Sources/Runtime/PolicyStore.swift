@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import NIOCore
 
@@ -10,9 +9,13 @@ final class PolicyStore {
 
     private(set) var mode: ApprovalMode = .auto
     private(set) var allowSecrets = false
-    private(set) var endpoints: [String] = []
-    // Host-local token for rejecting stale prompts and endpoint confirmations;
-    // it is never sent to, or acknowledged by, the proxy.
+    // Unlike revision, this stays stable across proxy reconnects and edits within a session.
+    private(set) var openSessionID = UUID().uuidString
+    private var candidateStore: PrivateIPCandidates?
+    private var candidates: Set<String> = []
+    private var enabledPrivateIPs: Set<String> = []
+    private var candidateError: String?
+    // Host-local token for rejecting stale prompts; never sent to the proxy.
     private(set) var revision = UUID().uuidString
     private(set) var error: String?
 
@@ -26,9 +29,10 @@ final class PolicyStore {
     var isConnected: Bool { channel?.isActive == true }
     func select(_ mode: ApprovalMode) {
         expirationTask?.cancel()
+        if self.mode != .open && mode == .open { openSessionID = UUID().uuidString }
         self.mode = mode
         allowSecrets = false
-        if mode != .open { endpoints = [] }
+        if mode != .open { enabledPrivateIPs = [] }
         changed()
         guard case let .approveEverything(deadline) = mode else { return }
         expirationTask = Task { [weak self] in
@@ -57,7 +61,9 @@ final class PolicyStore {
 
     private var value: ApprovalPolicy {
         ApprovalPolicy(mode: mode, allowSecrets: allowSecrets, revision: revision,
-                       endpoints: endpoints, error: error)
+                       openSessionID: openSessionID, privateIPCandidates: candidates.sorted(),
+                       enabledPrivateIPs: enabledPrivateIPs,
+                       error: error ?? candidateError)
     }
 
     // A single UI projection consumes this ordered stream. Slow UI rendering
@@ -73,9 +79,18 @@ final class PolicyStore {
 
     private func publish() { observer?.yield(value) }
 
-    func configure(domains: [String]) {
+    func configure(domains: [String], candidateFile: URL? = nil) {
         self.domains = domains
-        endpoints = []
+        clearPrivateIPs()
+        if let candidateFile {
+            let storage = PrivateIPCandidates(file: candidateFile)
+            do {
+                candidates = try storage.load()
+                candidateStore = storage
+            } catch {
+                candidateError = "Couldn't load saved private IPs: \(error.localizedDescription)"
+            }
+        }
         changed()
     }
 
@@ -112,14 +127,22 @@ final class PolicyStore {
 
     func permitsPrivateEndpoint(_ address: String) -> Bool {
         expire()
-        // Go sends the canonical numeric IP:port after DNS resolution and
-        // independently rejects host-owned and special-purpose addresses.
-        return isConnected && mode == .open && endpoints.contains(address)
+        // Go independently rejects host-owned and special-purpose addresses.
+        guard isConnected, mode == .open, let ip = PrivateIPAddress.fromDialTarget(address) else { return false }
+        return enabledPrivateIPs.contains(ip)
     }
 
     func detach() {
-        endpoints = []
+        clearPrivateIPs()
         changed()
+    }
+
+    private func clearPrivateIPs() {
+        openSessionID = UUID().uuidString
+        enabledPrivateIPs = []
+        candidates = []
+        candidateStore = nil
+        candidateError = nil
     }
 
     private func invalidateConnections() {
@@ -134,80 +157,54 @@ final class PolicyStore {
         publish()
     }
 
-    @discardableResult
-    func add(_ candidates: [String], revision: String) -> Bool {
-        guard mode == .open, self.revision == revision else {
-            error = "Open session changed. Add the endpoint again."
-            publish()
-            return false
+    func addPrivateIP(_ input: String, sessionID: String) throws {
+        guard mode == .open else {
+            throw privateIPError("Switch to Open mode to add a private IP.")
         }
-        endpoints = Array(Set(endpoints + candidates)).sorted()
-        changed()
-        return true
-    }
-
-    func remove(_ endpoint: String) {
-        guard mode == .open else { return }
-        endpoints.removeAll { $0 == endpoint }
-        changed()
-    }
-
-    nonisolated static func resolve(endpoint: String) throws -> [String] {
-        let endpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        let host: String
-        let portText: String
-        if endpoint.hasPrefix("["), let closing = endpoint.firstIndex(of: "]"),
-           endpoint[endpoint.index(after: closing)...].hasPrefix(":") {
-            host = String(endpoint[endpoint.index(after: endpoint.startIndex)..<closing])
-            portText = String(endpoint[endpoint.index(closing, offsetBy: 2)...])
-        } else {
-            let parts = endpoint.split(separator: ":", omittingEmptySubsequences: false)
-            guard parts.count == 2 else { throw invalidEndpoint() }
-            host = String(parts[0])
-            portText = String(parts[1])
+        guard sessionID == openSessionID else {
+            throw privateIPError("Open session changed. Add the IP again.")
         }
-        guard !host.isEmpty, !portText.isEmpty,
-              portText.utf8.allSatisfy({ (48...57).contains($0) }),
-              let port = UInt16(portText), port > 0 else { throw invalidEndpoint() }
-        return try resolve(host: host, port: port)
-    }
-
-    nonisolated private static func invalidEndpoint() -> NSError {
-        NSError(domain: "Open", code: 2, userInfo: [
-            NSLocalizedDescriptionKey: "Enter an IP or hostname and port, e.g. 10.0.0.2:5432 or [fd00::2]:5432."
-        ])
-    }
-
-    // Grants pin the resolved IPs, never the name.
-    // Go independently rejects host-owned/special addresses on every actual dial.
-    nonisolated static func resolve(host: String, port: UInt16) throws -> [String] {
-        var hints = addrinfo()
-        hints.ai_socktype = SOCK_STREAM
-        hints.ai_flags = AI_NUMERICSERV
-        var result: UnsafeMutablePointer<addrinfo>?
-        let status = getaddrinfo(host, String(port), &hints, &result)
-        guard status == 0 else {
-            throw NSError(domain: "DNS", code: Int(status), userInfo: [NSLocalizedDescriptionKey: String(cString: gai_strerror(status))])
+        guard let candidateStore else {
+            throw privateIPError(candidateError ?? "The VM isn't ready to save private IPs.")
         }
-        defer { freeaddrinfo(result) }
-        var endpoints: Set<String> = []
-        var cursor = result
-        while let entry = cursor {
-            defer { cursor = entry.pointee.ai_next }
-            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard getnameinfo(entry.pointee.ai_addr, entry.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let ip = String(cString: buffer)
-            // Only private/CGNAT exceptions are meaningful. Other ranges are never grantable.
-            let bytes = ip.split(separator: ".").compactMap { UInt8($0) }
-            let privateV4 = bytes.count == 4 && (bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) || (bytes[0] == 192 && bytes[1] == 168) || (bytes[0] == 100 && (64...127).contains(bytes[1])))
-            let privateV6 = ip.lowercased().hasPrefix("fc") || ip.lowercased().hasPrefix("fd")
-            if !ip.contains("%") && (privateV4 || privateV6) {
-                endpoints.insert(ip.contains(":") ? "[\(ip)]:\(port)" : "\(ip):\(port)")
+        let ip = try PrivateIPAddress.parse(input)
+        if !candidates.contains(ip) {
+            let updated = candidates.union([ip])
+            do {
+                try candidateStore.save(updated)
+            } catch {
+                throw privateIPError("Couldn't save private IP: \(error.localizedDescription)")
             }
+            candidates = updated
         }
-        guard !endpoints.isEmpty else {
-            throw NSError(domain: "Open", code: 1, userInfo: [NSLocalizedDescriptionKey: "No private or CGNAT addresses found."])
+        setPrivateIP(ip, enabled: true, sessionID: sessionID)
+    }
+
+    func setPrivateIP(_ ip: String, enabled: Bool, sessionID: String) {
+        guard mode == .open, sessionID == openSessionID, candidates.contains(ip),
+              enabledPrivateIPs.contains(ip) != enabled else { return }
+        if enabled { enabledPrivateIPs.insert(ip) } else { enabledPrivateIPs.remove(ip) }
+        changed()
+    }
+
+    func forgetPrivateIP(_ ip: String, sessionID: String) {
+        guard mode == .open, sessionID == openSessionID, candidates.contains(ip), let candidateStore else { return }
+        // Revocation must not depend on saving preferences.
+        setPrivateIP(ip, enabled: false, sessionID: sessionID)
+        let updated = candidates.subtracting([ip])
+        do {
+            try candidateStore.save(updated)
+        } catch {
+            candidateError = "Couldn't forget private IP: \(error.localizedDescription)"
+            publish()
+            return
         }
-        return endpoints.sorted()
+        candidates = updated
+        candidateError = nil
+        publish()
+    }
+
+    private func privateIPError(_ message: String) -> NSError {
+        NSError(domain: "Open", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
     }
 }

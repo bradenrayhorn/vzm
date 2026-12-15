@@ -159,7 +159,24 @@ struct ApprovalModeMenuView: View {
                 Label("Open", systemImage: policy.state.mode == .open ? "checkmark.circle.fill" : "circle")
             }
             if policy.state.mode == .open {
-                Button("Allowed Private Endpoints…") { policy.showWindow() }
+                let sessionID = policy.state.openSessionID
+                Menu("Private IPs") {
+                    ForEach(policy.state.privateIPCandidates, id: \.self) { ip in
+                        Toggle(ip, isOn: Binding(
+                            get: { policy.state.enabledPrivateIPs.contains(ip) },
+                            set: { policy.setPrivateIP(ip, enabled: $0, sessionID: sessionID) }
+                        ))
+                    }
+                    if !policy.state.privateIPCandidates.isEmpty {
+                        Divider()
+                        Menu("Forget Saved IP") {
+                            ForEach(policy.state.privateIPCandidates, id: \.self) { ip in
+                                Button(ip) { policy.forgetPrivateIP(ip, sessionID: sessionID) }
+                            }
+                        }
+                    }
+                    Button("Add New IP…") { policy.showWindow(sessionID: sessionID) }
+                }
             }
             if let error = policy.state.error {
                 Text(error).font(.caption).foregroundStyle(.red)

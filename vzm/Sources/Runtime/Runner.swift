@@ -112,7 +112,7 @@ class Runner {
             secretFrame = try FileSecrets.makeFrame(for: mounts, read: store.readData(named:))
         }
 
-        let proxyService = try ProxyService(vmName: vmBundle.manifest.name, network: privateNetwork)
+        let proxyService = try ProxyService(vm: vmBundle, network: privateNetwork)
         var portExposureService: PortExposureService?
         var notificationService: NotificationService?
         var secretMountService: SecretMountService?
