@@ -88,7 +88,10 @@ final class PolicyStoreTests: XCTestCase {
         let store = try recognizedStore()
         let service = try ApprovalService(recognizedElementStore: store)
         let domains = service.interceptDomainsInOpen()
-        XCTAssertEqual(domains, ["api.datadoghq.com", "chatgpt.com", "openrouter.ai", "pkgs.dev.azure.com"])
+        XCTAssertEqual(domains, [
+            "api.datadoghq.com", "api.deepinfra.com", "bedrock-mantle.us-east-1.api.aws",
+            "bedrock-runtime.us-east-1.amazonaws.com", "chatgpt.com", "openrouter.ai", "pkgs.dev.azure.com",
+        ])
         XCTAssertTrue(DockerHubApprovalEngine().interceptInOpen.isEmpty)
         XCTAssertTrue(SecretRequestApprovalEngine(recognizedElementStore: store).interceptInOpen.isEmpty)
     }

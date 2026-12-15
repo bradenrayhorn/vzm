@@ -33,6 +33,10 @@ final class OpenRouterApprovalTests: XCTestCase {
 
     // SDK headers captured locally from pi's OpenAI and Anthropic clients, plus
     // Node fetch's transport headers. Linux/arm64 values represent the guest.
+    private func engine() -> LLMApprovalEngine {
+        LLMApprovalEngine(endpoints: LLMEndpointConfig.defaultEndpoints)
+    }
+
     private func request(anthropic: Bool = false, secret: String = "OPENROUTER_API_KEY") -> ProxyApprovalRequest {
         var headers: [ProxyApprovalHeader] = [
             .init(name: "Host", value: "openrouter.ai"),
@@ -67,7 +71,7 @@ final class OpenRouterApprovalTests: XCTestCase {
             id: UUID().uuidString, type: "REQUEST", domain: "openrouter.ai", method: "POST",
             url: "openrouter.ai/api/v1/" + (anthropic ? "messages?beta=true" : "chat/completions"),
             headers: headers, body: .init(text: #"{"model":"example","messages":[],"stream":true}"#, warning: ""),
-            secrets: [.init(name: secret, location: .authorizationHeader)]
+            secrets: [.init(name: secret, location: anthropic ? .header : .authorizationHeader)]
         )
     }
 
@@ -78,12 +82,12 @@ final class OpenRouterApprovalTests: XCTestCase {
         return result
     }
 
-    private func assertApproved(_ engine: OpenRouterApprovalEngine, _ request: ProxyApprovalRequest,
+    private func assertApproved(_ engine: LLMApprovalEngine, _ request: ProxyApprovalRequest,
                                 file: StaticString = #filePath, line: UInt = #line) {
         if case .approved = engine.evaluate(request) {} else { XCTFail("Expected approval", file: file, line: line) }
     }
 
-    private func assertConsent(_ engine: OpenRouterApprovalEngine, _ request: ProxyApprovalRequest,
+    private func assertConsent(_ engine: LLMApprovalEngine, _ request: ProxyApprovalRequest,
                                file: StaticString = #filePath, line: UInt = #line) {
         if case .needsConsent = engine.evaluate(request) {} else { XCTFail("Expected consent", file: file, line: line) }
     }
@@ -100,26 +104,42 @@ final class OpenRouterApprovalTests: XCTestCase {
         XCTAssertEqual(approved, expected, file: file, line: line)
     }
 
-    func testBothProtocolsRequireExplicitConsentAndShareSecretConsent() {
+    func testConsentDoesNotCrossProtocolsOrQueryVariants() {
         for anthropic in [false, true] {
-            let engine = OpenRouterApprovalEngine()
+            let engine = engine()
             let r = request(anthropic: anthropic)
             assertConsent(engine, r)
             assertConsent(engine, r) // Evaluation alone must not establish consent.
             engine.onEngineApproved(r)
             assertApproved(engine, r)
-            assertApproved(engine, request(anthropic: !anthropic))
+            assertConsent(engine, request(anthropic: !anthropic))
             var withoutBeta = request(anthropic: true)
             withoutBeta.url = "openrouter.ai/api/v1/messages"
+            assertConsent(engine, withoutBeta)
+            engine.onEngineApproved(withoutBeta)
             assertApproved(engine, withoutBeta)
-            assertConsent(OpenRouterApprovalEngine(), r)
+            assertConsent(self.engine(), r)
+        }
+    }
+
+    func testExactPiAttributionDoesNotChangeConsent() {
+        for anthropic in [false, true] {
+            let engine = engine()
+            var followup = request(anthropic: anthropic)
+            engine.onEngineApproved(followup)
+            followup.headers += [
+                .init(name: "HTTP-Referer", value: "https://pi.dev"),
+                .init(name: "X-OpenRouter-Title", value: "pi"),
+                .init(name: "X-OpenRouter-Categories", value: "cli-agent"),
+            ]
+            assertApproved(engine, followup)
         }
     }
 
     func testChangingBodiesSessionsAndOrdinaryMetadataRemainApproved() {
-        let engine = OpenRouterApprovalEngine()
-        engine.onEngineApproved(request())
+        let engine = engine()
         var changed = request(anthropic: true)
+        engine.onEngineApproved(changed)
         changed.body = .init(text: "Different conversation and model", warning: "Display truncated")
         let values = [
             ("x-session-id", "12345678-1234-4234-8234-123456789abc"),
@@ -142,11 +162,12 @@ final class OpenRouterApprovalTests: XCTestCase {
     }
 
     func testUnfamiliarHeadersAndValuesNeedConsentAndCanBeRemembered() {
-        let engine = OpenRouterApprovalEngine()
-        let r = request()
+        let engine = engine()
+        let r = request(anthropic: true)
         engine.onEngineApproved(r)
         let unknownValues = [
-            ("X-Custom", "example"), ("HTTP-Referer", "https://pi.dev"), ("X-Title", "pi"),
+            ("X-Custom", "example"), ("HTTP-Referer", "https://pi.dev/other"), ("X-Title", "pi"),
+            ("X-OpenRouter-Title", "other"), ("X-OpenRouter-Categories", "cli-agent,other"),
             ("X-Stainless-Future-Header", "anything"), ("X-Stainless-Lang", "python"),
             ("X-Stainless-Runtime", "unexpected"), ("X-Stainless-OS", "custom"),
             ("X-Stainless-Arch", "custom"), ("X-Stainless-Package-Version", "secret-data"),
@@ -172,7 +193,7 @@ final class OpenRouterApprovalTests: XCTestCase {
 
     func testContentTypeUsesOrdinaryHeaderConsentInsteadOfRestrictingMatching() {
         for anthropic in [false, true] {
-            let engine = OpenRouterApprovalEngine()
+            let engine = engine()
             let r = request(anthropic: anthropic)
             engine.onEngineApproved(r)
             assertApproved(engine, r)
@@ -196,19 +217,17 @@ final class OpenRouterApprovalTests: XCTestCase {
         }
     }
 
-    func testNewSecretsNeedConsentIncludingSecretsOutsideTheAuthHeader() {
-        let engine = OpenRouterApprovalEngine()
-        engine.onEngineApproved(request())
-        let another = request(secret: "SECOND")
+    func testNewMessagesSecretRequiresConsentAndExtraPlacementsDoNotMatch() {
+        let engine = engine()
+        engine.onEngineApproved(request(anthropic: true))
+        let another = request(anthropic: true, secret: "SECOND")
         assertConsent(engine, another)
-        var extra = request()
-        extra.secrets += ["SECOND", "SECOND"].map { .init(name: $0, location: .header) }
-        assertConsent(engine, extra)
+        var extra = another
+        extra.secrets.append(.init(name: "SECOND", location: .body))
+        if case .notApplicable = engine.evaluate(extra) {} else { XCTFail("Unexpected extra secret match") }
         engine.onEngineApproved(extra)
-        assertApproved(engine, another)
-        extra.secrets = ["SECOND", "OPENROUTER_API_KEY"].map { .init(name: $0, location: .header) }
-        assertApproved(engine, extra)
-        assertConsent(engine, request(secret: "openrouter_api_key"))
+        assertConsent(engine, another)
+        assertConsent(engine, request(anthropic: true, secret: "openrouter_api_key"))
     }
 
     func testInvalidRequestsDoNotMatchOrEstablishConsent() {
@@ -247,7 +266,7 @@ final class OpenRouterApprovalTests: XCTestCase {
         r.headers.append(.init(name: "Authorization", value: "Bearer {vzm:OPENROUTER_API_KEY}"))
         invalid.append(r)
         for r in invalid {
-            let engine = OpenRouterApprovalEngine()
+            let engine = engine()
             if case .notApplicable = engine.evaluate(r) {} else { XCTFail("Invalid request matched: \(r.url)") }
             engine.onEngineApproved(r)
             assertConsent(engine, request())
@@ -264,14 +283,14 @@ final class OpenRouterApprovalTests: XCTestCase {
         await assertDecision(service, r, true)
         let presentations = await prompts.presentations
         XCTAssertEqual(presentations.count, 2)
-        XCTAssertEqual(presentations.last?.title, "OpenRouter session")
-        XCTAssertTrue(presentations.last?.warnings.contains { $0.contains("conversation content") } == true)
+        XCTAssertEqual(presentations.last?.title, "LLM session")
+        XCTAssertTrue(presentations.last?.warnings.contains { $0.contains("request content") } == true)
         XCTAssertTrue(presentations.last?.sections.contains { $0.title == "Secrets" && $0.text == "OPENROUTER_API_KEY (authorizationHeader)" } == true)
         XCTAssertEqual(presentations.last?.actions.first { $0.id == .approveEngine }?.keyboardShortcut, .optionReturn)
         XCTAssertTrue(try store.elements(type: .autoApprovedSecretRequest).isEmpty)
 
         await prompts.setAction(.deny)
-        var changed = setting(request(anthropic: true), "Content-Type", "application/json; charset=utf-8")
+        var changed = setting(r, "Content-Type", "application/json; charset=utf-8")
         changed.body = .init(text: "next conversation", warning: "")
         await assertDecision(service, changed, true)
         let afterAuto = await prompts.presentations

@@ -77,7 +77,7 @@ final class EngineActivityTests: XCTestCase {
             (NixCacheApprovalEngine(), .nix),
             (NixGitHubApprovalEngine(), .nix),
             (ChatGPTApprovalEngine(), .llm),
-            (OpenRouterApprovalEngine(), .llm),
+            (LLMApprovalEngine(endpoints: []), .llm),
             (DatadogApprovalEngine(recognizedElementStore: recognized), .datadog),
             (IntelliJApprovalEngine(), .intellij),
             (SecretRequestApprovalEngine(recognizedElementStore: recognized), nil),

@@ -67,11 +67,14 @@ final class ProxyService {
     }
 
     func launch() async throws {
+        let configURL = try StorePaths().vzmDirectoryURL.appendingPathComponent(LLMEndpointConfig.filename)
+        let llmEndpoints = try LLMEndpointConfig.loadOrCreate(at: configURL)
+        let approvalService = try await ApprovalService(llmEndpoints: llmEndpoints)
         let activityRecorder = self.activityRecorder
         try await activityRecorder.eventLoop.submit { activityRecorder.start() }.get()
         await ProxyActivityCoordinator.shared.attach(monitor: activityMonitor, vmName: vmName)
-        controlChannel = try await startApprovalControlSocket()
-        let domains = await ApprovalService.shared.interceptDomainsInOpen()
+        controlChannel = try await startApprovalControlSocket(approvalService: approvalService)
+        let domains = await approvalService.interceptDomainsInOpen()
         await PolicyStore.shared.configure(domains: domains, candidateFile: candidateFile)
 
         let process = Process()
@@ -183,13 +186,15 @@ final class ProxyService {
         timeListenerDelegate = nil
     }
 
-    private func startApprovalControlSocket() async throws -> Channel {
+    private func startApprovalControlSocket(approvalService: ApprovalService) async throws -> Channel {
         let activityRecorder = self.activityRecorder
         let settings = PolicyStore.shared
         let channel = try await ServerBootstrap(group: activityRecorder.eventLoop)
             .childChannelInitializer { channel in
                 channel.pipeline.addHandler(
-                    ProxyControlHandler(settings: settings, activityRecorder: activityRecorder)
+                    ProxyControlHandler(settings: settings, activityRecorder: activityRecorder) {
+                        await approvalService.askForApproval(request: $0)
+                    }
                 )
             }
             .bind(unixDomainSocketPath: controlSocketURL.path, cleanupExistingSocketFile: true)
@@ -382,9 +387,7 @@ final class ProxyControlHandler: ChannelInboundHandler {
     init(
         settings: PolicyStore,
         activityRecorder: ProxyActivityRecorder,
-        approve: @escaping (ProxyApprovalRequest) async -> Bool = {
-            await ApprovalService.shared.askForApproval(request: $0)
-        }
+        approve: @escaping (ProxyApprovalRequest) async -> Bool
     ) {
         self.settings = settings
         self.activityRecorder = activityRecorder

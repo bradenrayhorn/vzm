@@ -4,14 +4,6 @@ import Foundation
 /// Only waiting for a queue turn or a user prompt may suspend a decision.
 @ApprovalExecutor
 final class ApprovalService {
-    static let shared: ApprovalService = {
-        do {
-            return try ApprovalService()
-        } catch {
-            fatalError("Failed to initialize ApprovalService: \(error)")
-        }
-    }()
-
     private struct SelectedEngine {
         let engine: any ApprovalEngine
         let prompt: EnginePrompt
@@ -63,6 +55,7 @@ final class ApprovalService {
         fileManager: FileManager = .default,
         denyRules: [any DenyRule]? = nil,
         engines: [any ApprovalEngine]? = nil,
+        llmEndpoints: Set<LLMEndpoint> = LLMEndpointConfig.defaultEndpoints,
         recognizedElementStore: RecognizedElementStore? = nil,
         policy: @escaping @ApprovalExecutor () -> ApprovalPolicy = { PolicyStore.shared.snapshot() },
         secretMetadata: @escaping () throws -> [StoredSecret] = { try SecretStore().listSecrets() },
@@ -86,7 +79,7 @@ final class ApprovalService {
         self.engines = engines ?? [
             AzureDevOpsMavenApprovalEngine(recognizedElementStore: recognizedElementStore),
             AzureDevOpsNpmApprovalEngine(),
-            OpenRouterApprovalEngine(),
+            LLMApprovalEngine(endpoints: llmEndpoints),
             DatadogApprovalEngine(recognizedElementStore: recognizedElementStore),
             SecretRequestApprovalEngine(recognizedElementStore: recognizedElementStore),
             ChatGPTApprovalEngine(),
