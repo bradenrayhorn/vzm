@@ -169,6 +169,8 @@ in
   };
 
   networking.useDHCP = true;
+  # The NAT guest can get a local IPv6 address before its IPv4 default route.
+  networking.dhcpcd.wait = "ipv4";
   networking.hostName = "vzm-builder";
   networking.firewall.enable = true;
 
