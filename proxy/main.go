@@ -57,7 +57,7 @@ func newOutboundTransport() *http.Transport {
 
 var (
 	secretPattern  = regexp.MustCompile(`\{vzm:([^}]+)\}`)
-	gitHostPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	gitHostPattern = regexp.MustCompile(`^[a-zA-Z0-9.]{1,61}$`)
 	gitRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)+$`)
 )
 
