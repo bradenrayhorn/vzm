@@ -74,6 +74,7 @@ final class EngineActivityTests: XCTestCase {
             (AzureDevOpsNpmApprovalEngine(), .packages),
             (AzureDevOpsMavenApprovalEngine(recognizedElementStore: recognized), .packages),
             (DockerHubApprovalEngine(), .containers),
+            (OCIRegistryApprovalEngine(registries: []), .containers),
             (NixCacheApprovalEngine(), .nix),
             (NixGitHubApprovalEngine(), .nix),
             (ChatGPTApprovalEngine(), .llm),

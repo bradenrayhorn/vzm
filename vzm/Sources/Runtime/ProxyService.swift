@@ -70,10 +70,15 @@ final class ProxyService {
         let vzmDirectoryURL = try StorePaths().vzmDirectoryURL
         let configURL = vzmDirectoryURL.appendingPathComponent(LLMEndpointConfig.filename)
         let llmEndpoints = try LLMEndpointConfig.loadOrCreate(at: configURL)
+        let ociConfigURL = vzmDirectoryURL.appendingPathComponent(OCIRegistryConfig.filename)
+        let ociRegistries = try OCIRegistryConfig.loadOrCreate(at: ociConfigURL)
         let httpsIntercepts = try HTTPSIntercepts(
             file: vzmDirectoryURL.appendingPathComponent(HTTPSIntercepts.filename)
         ).load()
-        let approvalService = try await ApprovalService(llmEndpoints: llmEndpoints)
+        let approvalService = try await ApprovalService(
+            llmEndpoints: llmEndpoints,
+            ociRegistries: ociRegistries
+        )
         let activityRecorder = self.activityRecorder
         try await activityRecorder.eventLoop.submit { activityRecorder.start() }.get()
         await ProxyActivityCoordinator.shared.attach(monitor: activityMonitor, vmName: vmName)
