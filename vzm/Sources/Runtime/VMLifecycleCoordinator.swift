@@ -26,6 +26,8 @@ final class VMLifecycleCoordinator {
         case .resuming: return "Resuming VM…"
         case .starting: return "VM Starting…"
         case .stopping: return "VM Stopping…"
+        case .saving: return "Saving VM…"
+        case .restoring: return "Restoring VM…"
         case .stopped: return "VM Stopped"
         case .error: return "VM Error"
         @unknown default: return "VM is not ready"

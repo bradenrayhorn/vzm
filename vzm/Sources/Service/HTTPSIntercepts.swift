@@ -4,20 +4,6 @@ import Foundation
 struct HTTPSIntercepts {
     static let filename = "https-intercepts.json"
 
-    enum Error: LocalizedError {
-        case invalidEntry(String)
-        case cannotLoad(URL, Error)
-
-        var errorDescription: String? {
-            switch self {
-            case .invalidEntry(let entry):
-                return "Invalid HTTPS intercept '\(entry)'. Expected domain:port, such as api.example.com:8443."
-            case .cannotLoad(let url, let error):
-                return "Couldn't load HTTPS intercepts at \(url.path): \(error.localizedDescription)"
-            }
-        }
-    }
-
     let file: URL
 
     func load() throws -> Set<String> {
@@ -30,7 +16,7 @@ struct HTTPSIntercepts {
             }
             return Set(try JSONDecoder().decode([String].self, from: data).map(Self.parse))
         } catch {
-            throw Error.cannotLoad(file, error)
+            throw HTTPSInterceptsError.cannotLoad(file, error)
         }
     }
 
@@ -42,12 +28,12 @@ struct HTTPSIntercepts {
     static func parse(_ argument: String) throws -> String {
         let input = argument.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let colon = input.lastIndex(of: ":"), colon != input.startIndex else {
-            throw Error.invalidEntry(argument)
+            throw HTTPSInterceptsError.invalidEntry(argument)
         }
 
         let rawHost = String(input[..<colon])
         guard !rawHost.contains(":") else {
-            throw Error.invalidEntry(argument)
+            throw HTTPSInterceptsError.invalidEntry(argument)
         }
 
         let host = DomainName.normalize(rawHost)
@@ -55,7 +41,7 @@ struct HTTPSIntercepts {
         guard validHostname(host), !portText.isEmpty,
               portText.utf8.allSatisfy({ (48...57).contains($0) }),
               let port = UInt16(portText), port > 0 else {
-            throw Error.invalidEntry(argument)
+            throw HTTPSInterceptsError.invalidEntry(argument)
         }
         return "\(host):\(port)"
     }
@@ -69,6 +55,20 @@ struct HTTPSIntercepts {
             return label.utf8.allSatisfy {
                 ($0 >= 97 && $0 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 45
             }
+        }
+    }
+}
+
+enum HTTPSInterceptsError: LocalizedError {
+    case invalidEntry(String)
+    case cannotLoad(URL, Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidEntry(let entry):
+            return "Invalid HTTPS intercept '\(entry)'. Expected domain:port, such as api.example.com:8443."
+        case .cannotLoad(let url, let error):
+            return "Couldn't load HTTPS intercepts at \(url.path): \(error.localizedDescription)"
         }
     }
 }
