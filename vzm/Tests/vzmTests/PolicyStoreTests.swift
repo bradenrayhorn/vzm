@@ -259,6 +259,23 @@ final class PolicyStoreTests: XCTestCase {
         XCTAssertEqual(policy.mode, .auto)
     }
 
+    func testCustomHTTPSInterceptsExtendInterception() async throws {
+        let policy = PolicyStore()
+        defer { policy.detach() }
+        policy.configure(domains: ["api.example.com"], httpsIntercepts: ["db.example.com:8443"])
+        _ = try await connect(policy)
+        XCTAssertTrue(policy.connectionDecision(host: "example.com", port: "443").intercept)
+        XCTAssertFalse(policy.connectionDecision(host: "example.com", port: "80").intercept)
+        XCTAssertTrue(policy.connectionDecision(host: "DB.EXAMPLE.COM.", port: "8443").intercept)
+        XCTAssertFalse(policy.connectionDecision(host: "db.example.com", port: "9443").intercept)
+
+        policy.select(.open)
+        _ = try await connect(policy)
+        XCTAssertTrue(policy.connectionDecision(host: "api.example.com", port: "443").intercept)
+        XCTAssertFalse(policy.connectionDecision(host: "example.com", port: "443").intercept)
+        XCTAssertTrue(policy.connectionDecision(host: "db.example.com", port: "8443").intercept)
+    }
+
     func testDestinationQueriesUseExactIPAcrossPorts() async throws {
         let policy = PolicyStore()
         defer { policy.detach() }

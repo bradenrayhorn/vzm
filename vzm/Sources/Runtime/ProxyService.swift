@@ -67,15 +67,23 @@ final class ProxyService {
     }
 
     func launch() async throws {
-        let configURL = try StorePaths().vzmDirectoryURL.appendingPathComponent(LLMEndpointConfig.filename)
+        let vzmDirectoryURL = try StorePaths().vzmDirectoryURL
+        let configURL = vzmDirectoryURL.appendingPathComponent(LLMEndpointConfig.filename)
         let llmEndpoints = try LLMEndpointConfig.loadOrCreate(at: configURL)
+        let httpsIntercepts = try HTTPSIntercepts(
+            file: vzmDirectoryURL.appendingPathComponent(HTTPSIntercepts.filename)
+        ).load()
         let approvalService = try await ApprovalService(llmEndpoints: llmEndpoints)
         let activityRecorder = self.activityRecorder
         try await activityRecorder.eventLoop.submit { activityRecorder.start() }.get()
         await ProxyActivityCoordinator.shared.attach(monitor: activityMonitor, vmName: vmName)
         controlChannel = try await startApprovalControlSocket(approvalService: approvalService)
         let domains = await approvalService.interceptDomainsInOpen()
-        await PolicyStore.shared.configure(domains: domains, candidateFile: candidateFile)
+        await PolicyStore.shared.configure(
+            domains: domains,
+            candidateFile: candidateFile,
+            httpsIntercepts: httpsIntercepts
+        )
 
         let process = Process()
         process.executableURL = proxyExecutableURL

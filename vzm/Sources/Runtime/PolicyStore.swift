@@ -21,6 +21,7 @@ final class PolicyStore {
 
     private var channel: Channel?
     private var domains: [String] = []
+    private var httpsIntercepts: Set<String> = []
     private var expirationTask: Task<Void, Never>?
     private var observer: AsyncStream<ApprovalPolicy>.Continuation?
 
@@ -79,8 +80,9 @@ final class PolicyStore {
 
     private func publish() { observer?.yield(value) }
 
-    func configure(domains: [String], candidateFile: URL? = nil) {
+    func configure(domains: [String], candidateFile: URL? = nil, httpsIntercepts: Set<String> = []) {
         self.domains = domains
+        self.httpsIntercepts = httpsIntercepts
         clearPrivateIPs()
         if let candidateFile {
             let storage = PrivateIPCandidates(file: candidateFile)
@@ -121,7 +123,8 @@ final class PolicyStore {
             return ProxyNetworkDecision(approved: false)
         }
         let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        let intercept = port == 443 && (mode != .open || domains.contains(host))
+        let intercept = httpsIntercepts.contains("\(host):\(port)") ||
+            (port == 443 && (mode != .open || domains.contains(host)))
         return ProxyNetworkDecision(approved: true, open: mode == .open, intercept: intercept)
     }
 

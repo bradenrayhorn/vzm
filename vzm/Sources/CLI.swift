@@ -4,8 +4,70 @@ import Foundation
 struct VZM: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Manage VMs",
-        subcommands: [Create.self, CreateDisk.self, Run.self, BuildRoot.self, Secret.self]
+        subcommands: [Create.self, CreateDisk.self, Run.self, BuildRoot.self, Intercept.self, Secret.self]
     )
+}
+
+struct Intercept: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Manage destinations that should be intercepted as HTTPS on custom ports.",
+        subcommands: [InterceptAdd.self, InterceptList.self, InterceptRemove.self],
+        defaultSubcommand: InterceptList.self
+    )
+}
+
+struct InterceptAdd: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "add")
+
+    @Argument(help: "Destination to intercept, in the form domain:port.") var destination: String
+
+    mutating func run() throws {
+        let entry = try HTTPSIntercepts.parse(destination)
+        let store = try httpsInterceptStore()
+        var entries = try store.load()
+        guard entries.insert(entry).inserted else {
+            print("Already intercepting '\(entry)'")
+            return
+        }
+        try store.save(entries)
+        print("Added HTTPS intercept '\(entry)'")
+    }
+}
+
+struct InterceptList: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "list",
+        abstract: "List custom HTTPS intercept destinations.",
+        aliases: ["view"]
+    )
+
+    mutating func run() throws {
+        for entry in try httpsInterceptStore().load().sorted() {
+            print(entry)
+        }
+    }
+}
+
+struct InterceptRemove: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "rm", aliases: ["remove"])
+
+    @Argument(help: "Destination to remove, in the form domain:port.") var destination: String
+
+    mutating func run() throws {
+        let entry = try HTTPSIntercepts.parse(destination)
+        let store = try httpsInterceptStore()
+        var entries = try store.load()
+        guard entries.remove(entry) != nil else {
+            print("Not intercepting '\(entry)'")
+            return
+        }
+        try store.save(entries)
+        print("Removed HTTPS intercept '\(entry)'")
+    }
+}
+
+private func httpsInterceptStore() throws -> HTTPSIntercepts {
+    HTTPSIntercepts(file: try StorePaths().vzmDirectoryURL.appendingPathComponent(HTTPSIntercepts.filename))
 }
 
 struct Create: ParsableCommand {
