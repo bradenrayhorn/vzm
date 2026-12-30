@@ -226,8 +226,43 @@ final class ApprovalTests: XCTestCase {
         let prompts = self.prompts!
         return try ApprovalService(
             denyRules: denyRules, engines: engines, recognizedElementStore: store,
-            policy: mode.snapshot, promptUser: { await prompts.ask($0) }
+            policy: mode.snapshot,
+            secretMetadata: {
+                ["PAT", "SECOND", "TOKEN", "NEW_SECRET", "OTHER", "UNAPPROVED"].map {
+                    StoredSecret(name: $0, hosts: [])
+                }
+            },
+            promptUser: { await prompts.ask($0) }
         )
+    }
+
+    func testUnknownSecretReferencesDoNotAffectApproval() async throws {
+        let prompts = self.prompts!
+        let service = try ApprovalService(
+            denyRules: [], engines: [NixCacheApprovalEngine()], recognizedElementStore: store,
+            policy: mode.snapshot,
+            secretMetadata: { [StoredSecret(name: "real", hosts: [])] },
+            promptUser: { await prompts.ask($0) }
+        )
+
+        mode.select(.approveEverything(until: Date().addingTimeInterval(60)))
+        var arbitrary = request("example.com/path")
+        arbitrary.secrets = [.init(name: "bogus", location: .body), .init(name: "real", location: .header)]
+        await assertDecision(service, arbitrary, false)
+        arbitrary.secrets = [.init(name: "bogus", location: .body)]
+        await assertDecision(service, arbitrary, true)
+
+        mode.select(.auto)
+        var nixCache = request()
+        nixCache.headers = [ProxyApprovalHeader(name: "Authorization", value: "Bearer {vzm:bogus}")]
+        nixCache.secrets = [.init(name: "bogus", location: .authorizationHeader)]
+        await assertDecision(service, nixCache, true)
+
+        mode.select(.strict)
+        await assertDecision(service, arbitrary, false)
+        let presentations = await prompts.presentations
+        let presentation = try XCTUnwrap(presentations.last)
+        XCTAssertNil(presentation.sections.first { $0.title == "Secrets" })
     }
 
     private func assertDecision(_ service: ApprovalService, _ request: ProxyApprovalRequest, _ expected: Bool, file: StaticString = #filePath, line: UInt = #line) async {

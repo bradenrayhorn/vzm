@@ -35,7 +35,7 @@ final class DatadogApprovalTests: XCTestCase {
         let isolatedStore = try RecognizedElementStore(directoryURL: directory.appendingPathComponent(UUID().uuidString))
         return DatadogApprovalEngine(recognizedElementStore: isolatedStore)
     }
-    private func request(host: String = "api.datadoghq.com", secret: String = "datadog-pat") -> ProxyApprovalRequest {
+    private func request(host: String = "api.datadoghq.com", secret: String = "swifttest-datadogpat") -> ProxyApprovalRequest {
         ProxyApprovalRequest(
             id: UUID().uuidString, type: "REQUEST", domain: host, method: "POST",
             url: "\(host)/api/v2/logs/events/search",
@@ -137,10 +137,10 @@ final class DatadogApprovalTests: XCTestCase {
         r = request(); r.secrets = [.init(name: "OTHER", location: .authorizationHeader)]; invalid.append(r)
         r = request(); r.secrets.append(.init(name: "OTHER", location: .authorizationHeader)); invalid.append(r)
         r = request(); r.headers.removeAll { $0.name == "Authorization" }; invalid.append(r)
-        r = request(); r.headers.append(.init(name: "authorization", value: "Bearer {vzm:datadog-pat}")); invalid.append(r)
+        r = request(); r.headers.append(.init(name: "authorization", value: "Bearer {vzm:swifttest-datadogpat}")); invalid.append(r)
         for value in [
-            "Bearer literal-token", "{vzm:datadog-pat}", "Basic {vzm:datadog-pat}",
-            "Bearer {vzm:OTHER}", "Bearer {vzm:datadog-pat} extra", "Bearer {vzm:datadog-pat}\r\n",
+            "Bearer literal-token", "{vzm:swifttest-datadogpat}", "Basic {vzm:swifttest-datadogpat}",
+            "Bearer {vzm:OTHER}", "Bearer {vzm:swifttest-datadogpat} extra", "Bearer {vzm:swifttest-datadogpat}\r\n",
         ] {
             r = request()
             r.headers.removeAll { $0.name == "Authorization" }
@@ -209,14 +209,14 @@ final class DatadogApprovalTests: XCTestCase {
 
     func testSecretLocationObjectsDecodeAndLegacyOrInvalidLocationsFailClosed() throws {
         let decoded = try JSONDecoder().decode(ProxyApprovalRequest.self, from: JSONEncoder().encode(request()))
-        XCTAssertEqual(decoded.secrets, [.init(name: "datadog-pat", location: .authorizationHeader)])
+        XCTAssertEqual(decoded.secrets, [.init(name: "swifttest-datadogpat", location: .authorizationHeader)])
         let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request())) as? [String: Any])
         let secrets = try XCTUnwrap(wire["secrets"] as? [[String: String]])
-        XCTAssertEqual(secrets, [["name": "datadog-pat", "location": "authorizationHeader"]])
+        XCTAssertEqual(secrets, [["name": "swifttest-datadogpat", "location": "authorizationHeader"]])
         for invalid: Any in [
-            ["datadog-pat"],
-            [["name": "datadog-pat"]],
-            [["name": "datadog-pat", "location": "unknown"]],
+            ["swifttest-datadogpat"],
+            [["name": "swifttest-datadogpat"]],
+            [["name": "swifttest-datadogpat", "location": "unknown"]],
         ] {
             var object = wire
             object["secrets"] = invalid
@@ -227,7 +227,7 @@ final class DatadogApprovalTests: XCTestCase {
 
     func testSecretsOutsideAuthorizationAreDeniedBeforeAndAfterConsent() throws {
         for location in ProxySecretLocation.allCases where location != .authorizationHeader {
-            for secret in ["datadog-pat", "another-secret"] {
+            for secret in ["swifttest-datadogpat", "another-secret"] {
                 let engine = try isolatedEngine()
                 var invalid = request()
                 invalid.secrets.append(.init(name: secret, location: location))
@@ -255,11 +255,12 @@ final class DatadogApprovalTests: XCTestCase {
         await prompts.setAction(.approveOnce)
         let saved = SecretRequestApprovalEngine(recognizedElementStore: store)
         var invalid = request()
-        invalid.secrets.append(.init(name: "datadog-pat", location: .body))
+        invalid.secrets.append(.init(name: "swifttest-datadogpat", location: .body))
         saved.onEngineApproved(invalid)
         let service = try ApprovalService(
             engines: [DatadogUnconditionalApprovalEngine(), saved, DatadogApprovalEngine(recognizedElementStore: store)],
             recognizedElementStore: store, policy: mode.snapshot,
+            secretMetadata: { [StoredSecret(name: "swifttest-datadogpat", hosts: [])] },
             promptUser: { await prompts.ask($0) }
         )
         var sdkKey = request()
@@ -280,15 +281,18 @@ final class DatadogApprovalTests: XCTestCase {
         let engine = SecretRequestApprovalEngine(recognizedElementStore: store)
         var r = request(host: "other.example")
         engine.onEngineApproved(r)
-        r.secrets.append(.init(name: "datadog-pat", location: .body))
+        r.secrets.append(.init(name: "swifttest-datadogpat", location: .body))
         if case .approved = engine.evaluate(r) {} else { XCTFail("Existing name-based consent changed") }
     }
 
     func testDefaultServiceConsentPersistenceAndStrictMode() async throws {
         let mode = TestApprovalPolicy()
         let prompts = DatadogPromptRecorder()
-        let service = try ApprovalService(recognizedElementStore: store, policy: mode.snapshot,
-                                          promptUser: { await prompts.ask($0) })
+        let service = try ApprovalService(
+            recognizedElementStore: store, policy: mode.snapshot,
+            secretMetadata: { [StoredSecret(name: "swifttest-datadogpat", hosts: [])] },
+            promptUser: { await prompts.ask($0) }
+        )
         var r = request()
         // Exercise the normal header-masking path, not just the engine in isolation.
         r.headers.append(.init(name: "Cookie", value: "__cf_bm=safe-bot-cookie"))
@@ -299,12 +303,15 @@ final class DatadogApprovalTests: XCTestCase {
         await assertDecision(service, r, false)
         await prompts.setAction(.approveEngine)
         await assertDecision(service, r, true)
-        XCTAssertEqual(try store.elements(type: .approvedDatadogSecret), ["datadog-pat"])
+        XCTAssertEqual(try store.elements(type: .approvedDatadogSecret), ["swifttest-datadogpat"])
         XCTAssertTrue(try store.elements(type: .autoApprovedSecretRequest).isEmpty)
 
         await prompts.setAction(.deny)
-        let restarted = try ApprovalService(recognizedElementStore: store, policy: mode.snapshot,
-                                            promptUser: { await prompts.ask($0) })
+        let restarted = try ApprovalService(
+            recognizedElementStore: store, policy: mode.snapshot,
+            secretMetadata: { [StoredSecret(name: "swifttest-datadogpat", hosts: [])] },
+            promptUser: { await prompts.ask($0) }
+        )
         await assertDecision(restarted, r, true)
         mode.select(.strict)
         await assertDecision(restarted, r, false)

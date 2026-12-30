@@ -149,6 +149,7 @@ final class LLMApprovalTests: XCTestCase {
         activity.start()
         let service = try ApprovalService(
             llmEndpoints: [responses], recognizedElementStore: store, policy: policy.snapshot,
+            secretMetadata: { [StoredSecret(name: "MODEL_API_KEY", hosts: [])] },
             engineActivity: activity,
             promptUser: { request in
                 switch request.presentation.title {

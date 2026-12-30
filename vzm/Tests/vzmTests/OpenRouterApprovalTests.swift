@@ -94,8 +94,13 @@ final class OpenRouterApprovalTests: XCTestCase {
 
     private func service() throws -> ApprovalService {
         let prompts = self.prompts!
-        return try ApprovalService(recognizedElementStore: store, policy: mode.snapshot,
-                                   promptUser: { await prompts.ask($0) })
+        return try ApprovalService(
+            recognizedElementStore: store, policy: mode.snapshot,
+            secretMetadata: {
+                ["OPENROUTER_API_KEY", "SECOND", "OTHER"].map { StoredSecret(name: $0, hosts: []) }
+            },
+            promptUser: { await prompts.ask($0) }
+        )
     }
 
     private func assertDecision(_ service: ApprovalService, _ request: ProxyApprovalRequest, _ expected: Bool,

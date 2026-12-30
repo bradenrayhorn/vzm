@@ -134,6 +134,20 @@ final class ApprovalService {
     }
 
     private func evaluate(request: ProxyApprovalRequest) -> EvaluationResult {
+        var request = request
+        // Guests can write arbitrary {vzm:name} placeholders. Only stored
+        // secrets may affect approval decisions or prompt details.
+        let storedSecretMetadata: [StoredSecret]?
+        if request.secrets.isEmpty {
+            storedSecretMetadata = nil
+        } else {
+            storedSecretMetadata = try? secretMetadata()
+            if let storedSecretMetadata {
+                let storedNames = Set(storedSecretMetadata.map(\.name))
+                request.secrets.removeAll { !storedNames.contains($0.name) }
+            }
+        }
+
         // Hard denials run before mode overrides, masking, or saved approvals.
         for rule in denyRules + engines.compactMap({ $0 as? any DenyRule }) {
             if rule.shouldDeny(request) {
@@ -141,7 +155,6 @@ final class ApprovalService {
             }
         }
         let policy = policy()
-        var request = request
         let isRawTCP = request.type == "TCP_CONNECT"
         let isGit = request.type.uppercased() == "GIT"
         let knownDomain = !isRawTCP && !request.domain.isEmpty && recognizedElementStore.contains(request.domain, type: .domain)
@@ -200,7 +213,7 @@ final class ApprovalService {
         // Final substitution independently rechecks authorization and reads values.
         if case .approveEverything = mode, policy.allowSecrets,
            request.type == "REQUEST", !request.secrets.isEmpty,
-           let metadata = try? secretMetadata(),
+           let metadata = storedSecretMetadata,
            Set(request.secretNames).allSatisfy({ name in
                metadata.contains { $0.name == name && $0.permits(host: request.domain, requiringExplicitHost: true) }
            }) {

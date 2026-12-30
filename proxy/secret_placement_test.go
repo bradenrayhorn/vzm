@@ -13,8 +13,8 @@ import (
 )
 
 func TestSecretLocationsUseSubstitutionInspectionNotDisplay(t *testing.T) {
-	const placeholder = "{vzm:datadog-pat}"
-	authReference := approvalSecret{Name: "datadog-pat", Location: secretInAuthorizationHeader}
+	const placeholder = "{vzm:gotest-datadog}"
+	authReference := approvalSecret{Name: "gotest-datadog", Location: secretInAuthorizationHeader}
 	for _, tt := range []struct {
 		name      string
 		target    string
@@ -24,15 +24,15 @@ func TestSecretLocationsUseSubstitutionInspectionNotDisplay(t *testing.T) {
 		wantExtra []approvalSecret
 	}{
 		{name: "authorization only"},
-		{name: "path", target: "/api/" + placeholder, wantExtra: []approvalSecret{{"datadog-pat", secretInURLPath}}},
-		{name: "encoded path", target: "/api/%7Bvzm:datadog-pat%7D", wantExtra: []approvalSecret{{"datadog-pat", secretInURLPath}}},
-		{name: "query value", target: "/api?token=%7Bvzm%3Adatadog-pat%7D", wantExtra: []approvalSecret{{"datadog-pat", secretInURLQuery}}},
-		{name: "query key", target: "/api?%7Bvzm%3Adatadog-pat%7D=value", wantExtra: []approvalSecret{{"datadog-pat", secretInURLQuery}}},
-		{name: "other header", header: http.Header{"X-Token": {placeholder}}, wantExtra: []approvalSecret{{"datadog-pat", secretInHeader}}},
-		{name: "body", body: placeholder, wantExtra: []approvalSecret{{"datadog-pat", secretInBody}}},
-		{name: "above display limit", body: strings.Repeat("x", int(maxApprovalBodySize)) + placeholder, wantExtra: []approvalSecret{{"datadog-pat", secretInBody}}},
-		{name: "encoded body", body: placeholder, header: http.Header{"Content-Encoding": {"gzip"}}, wantExtra: []approvalSecret{{"datadog-pat", secretInBody}}},
-		{name: "multipart body", body: placeholder, header: http.Header{"Content-Type": {"multipart/form-data; boundary=x"}}, wantExtra: []approvalSecret{{"datadog-pat", secretInBody}}},
+		{name: "path", target: "/api/" + placeholder, wantExtra: []approvalSecret{{"gotest-datadog", secretInURLPath}}},
+		{name: "encoded path", target: "/api/%7Bvzm:gotest-datadog%7D", wantExtra: []approvalSecret{{"gotest-datadog", secretInURLPath}}},
+		{name: "query value", target: "/api?token=%7Bvzm%3Agotest-datadog%7D", wantExtra: []approvalSecret{{"gotest-datadog", secretInURLQuery}}},
+		{name: "query key", target: "/api?%7Bvzm%3Agotest-datadog%7D=value", wantExtra: []approvalSecret{{"gotest-datadog", secretInURLQuery}}},
+		{name: "other header", header: http.Header{"X-Token": {placeholder}}, wantExtra: []approvalSecret{{"gotest-datadog", secretInHeader}}},
+		{name: "body", body: placeholder, wantExtra: []approvalSecret{{"gotest-datadog", secretInBody}}},
+		{name: "above display limit", body: strings.Repeat("x", int(maxApprovalBodySize)) + placeholder, wantExtra: []approvalSecret{{"gotest-datadog", secretInBody}}},
+		{name: "encoded body", body: placeholder, header: http.Header{"Content-Encoding": {"gzip"}}, wantExtra: []approvalSecret{{"gotest-datadog", secretInBody}}},
+		{name: "multipart body", body: placeholder, header: http.Header{"Content-Type": {"multipart/form-data; boundary=x"}}, wantExtra: []approvalSecret{{"gotest-datadog", secretInBody}}},
 		{name: "additional secret", body: "{vzm:other}", wantExtra: []approvalSecret{{"other", secretInBody}}},
 		{name: "uninspected body is never substituted", body: placeholder, unread: true},
 	} {
@@ -54,7 +54,7 @@ func TestSecretLocationsUseSubstitutionInspectionNotDisplay(t *testing.T) {
 			if got := findRequestSecrets(r, inspection); !slices.Equal(got, want) {
 				t.Fatalf("secret references = %v, want %v", got, want)
 			}
-			applySecretSubstitutions(r, inspection, map[string]string{"datadog-pat": "actual-pat"})
+			applySecretSubstitutions(r, inspection, map[string]string{"gotest-datadog": "actual-pat"})
 			if tt.unread && readRequestBody(t, r) != placeholder {
 				t.Fatal("uninspected body was unexpectedly substituted")
 			}
@@ -91,9 +91,9 @@ func TestSecretLocationObjectsReachApproval(t *testing.T) {
 		return approvalResponse{Approved: false}
 	})
 	r := httptest.NewRequest(http.MethodPost, "https://api.datadoghq.com/api/v2/logs/events/search",
-		strings.NewReader("{vzm:datadog-pat}"))
+		strings.NewReader("{vzm:gotest-datadog}"))
 	r.RequestURI = r.URL.RequestURI()
-	r.Header.Set("Authorization", "Bearer {vzm:datadog-pat}")
+	r.Header.Set("Authorization", "Bearer {vzm:gotest-datadog}")
 	proxy, client := net.Pipe()
 	done := make(chan struct{})
 	go func() {
@@ -110,8 +110,8 @@ func TestSecretLocationObjectsReachApproval(t *testing.T) {
 	select {
 	case got := <-captured:
 		want := []approvalSecret{
-			{"datadog-pat", secretInAuthorizationHeader},
-			{"datadog-pat", secretInBody},
+			{"gotest-datadog", secretInAuthorizationHeader},
+			{"gotest-datadog", secretInBody},
 		}
 		if !slices.Equal(got.Secrets, want) {
 			t.Fatalf("secret references = %v, want %v", got.Secrets, want)
@@ -127,7 +127,7 @@ func TestSecretsOverPlainHTTPStillRejectBeforeApproval(t *testing.T) {
 		return approvalResponse{Approved: true}
 	})
 	r := httptest.NewRequest(http.MethodGet, "http://api.datadoghq.com/api/v2/users", nil)
-	r.Header.Set("Authorization", "Bearer {vzm:datadog-pat}")
+	r.Header.Set("Authorization", "Bearer {vzm:gotest-datadog}")
 	proxy, client := net.Pipe()
 	done := make(chan struct{})
 	go func() {
