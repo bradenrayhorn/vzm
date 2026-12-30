@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -150,6 +151,7 @@ func TestParseGitProxyPath(t *testing.T) {
 		{name: "github", path: "/github.com:owner/repo.git", wantHost: "github.com", wantRepo: "owner/repo.git"},
 		{name: "gitlab nested", path: "/gitlab.com:group/subgroup/project.git", wantHost: "gitlab.com", wantRepo: "group/subgroup/project.git"},
 		{name: "azure", path: "/ssh.dev.azure.com:v3/org/project/repo", wantHost: "ssh.dev.azure.com", wantRepo: "v3/org/project/repo"},
+		{name: "ssh config alias", path: "/github-work:owner/repo.git", wantHost: "github-work", wantRepo: "owner/repo.git"},
 		{name: "normalizes host", path: "/GitHub.COM.:owner/repo.git", wantHost: "github.com", wantRepo: "owner/repo.git"},
 		{name: "rejects ssh url path", path: "/github.com/owner/repo.git", wantErr: true},
 		{name: "rejects single segment repo", path: "/github.com:repo.git", wantErr: true},
@@ -172,6 +174,113 @@ func TestParseGitProxyPath(t *testing.T) {
 				t.Fatalf("parseGitProxyPath() = %q, %q; want %q, %q", host, repo, tt.wantHost, tt.wantRepo)
 			}
 		})
+	}
+}
+
+func TestResolveGitSSHAddrAllowsPrivateButNotUnsafeDestinations(t *testing.T) {
+	tests := []struct {
+		host    string
+		allowed bool
+	}{
+		{host: "10.20.30.40", allowed: true},
+		{host: "172.20.30.40", allowed: true},
+		{host: "192.168.1.20", allowed: true},
+		{host: "fd00::20", allowed: true},
+		{host: "127.0.0.1"},
+		{host: "169.254.1.20"},
+		{host: "224.0.0.1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			got, err := resolveGitSSHAddr(tt.host)
+			if !tt.allowed {
+				if !errors.Is(err, errBlockedDestination) {
+					t.Fatalf("resolveGitSSHAddr(%s) error = %v, want %v", tt.host, err, errBlockedDestination)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveGitSSHAddr(%s) unexpected error: %v", tt.host, err)
+			}
+			if got != tt.host {
+				t.Fatalf("resolveGitSSHAddr(%s) = %q", tt.host, got)
+			}
+		})
+	}
+}
+
+func TestParseGitSSHConfig(t *testing.T) {
+	output := strings.Join([]string{
+		"user git",
+		"hostname github.com",
+		"port 443",
+		"hostkeyalias github.com",
+	}, "\n")
+
+	got, err := parseGitSSHConfig(output)
+	if err != nil {
+		t.Fatalf("parseGitSSHConfig() error: %v", err)
+	}
+	want := gitSSHConfig{HostName: "github.com", Port: "443", HostKeyAlias: "github.com"}
+	if got != want {
+		t.Fatalf("parseGitSSHConfig() = %#v, want %#v", got, want)
+	}
+}
+
+func TestParseGitSSHConfigDefaults(t *testing.T) {
+	got, err := parseGitSSHConfig("hostname github.com\n")
+	if err != nil {
+		t.Fatalf("parseGitSSHConfig() error: %v", err)
+	}
+	want := gitSSHConfig{HostName: "github.com", Port: "22", HostKeyAlias: "github.com"}
+	if got != want {
+		t.Fatalf("parseGitSSHConfig() = %#v, want %#v", got, want)
+	}
+}
+
+func TestGitSSHArgumentsForceSafeOptions(t *testing.T) {
+	t.Setenv("VZM_GIT_SSH_IDENTITY_AGENT", "")
+	intent := gitProxyIntent{Host: "github", Command: "git-upload-pack", Repo: "owner/repo.git"}
+	config := gitSSHConfig{HostName: "github.com", Port: "443", HostKeyAlias: "github.com"}
+
+	got := gitSSHArguments(intent, "140.82.112.3", config)
+	want := []string{
+		"-T", "-e", "none",
+		"-o", "BatchMode=yes",
+		"-o", "CanonicalizeHostname=no",
+		"-o", "CheckHostIP=no",
+		"-o", "ClearAllForwardings=yes",
+		"-o", "ConnectTimeout=15",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		"-o", "ControlPersist=no",
+		"-o", "ForwardAgent=no",
+		"-o", "ForwardX11=no",
+		"-o", "ForwardX11Trusted=no",
+		"-o", "GatewayPorts=no",
+		"-o", "HostKeyAlias=github.com",
+		"-o", "HostName=140.82.112.3",
+		"-o", "KnownHostsCommand=none",
+		"-o", "LocalCommand=none",
+		"-o", "PermitLocalCommand=no",
+		"-o", "ProxyCommand=none",
+		"-o", "ProxyJump=none",
+		"-o", "RemoteCommand=none",
+		"-o", "RequestTTY=no",
+		"-o", "ServerAliveCountMax=3",
+		"-o", "ServerAliveInterval=30",
+		"-o", "SessionType=default",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "Tunnel=no",
+		"-o", "UpdateHostKeys=no",
+		"-o", "VerifyHostkeyDNS=no",
+		"-p", "443", "-l", "git",
+		"github",
+		"git-upload-pack 'owner/repo.git'",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("gitSSHArguments() = %#v, want %#v", got, want)
 	}
 }
 

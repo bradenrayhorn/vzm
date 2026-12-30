@@ -57,7 +57,7 @@ func newOutboundTransport() *http.Transport {
 
 var (
 	secretPattern  = regexp.MustCompile(`\{vzm:([^}]+)\}`)
-	gitHostPattern = regexp.MustCompile(`^[a-zA-Z0-9.]{1,61}$`)
+	gitHostPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
 	gitRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)+$`)
 )
 
@@ -435,8 +435,18 @@ type fileConn interface {
 	File() (*os.File, error)
 }
 
+type gitSSHConfig struct {
+	HostName     string
+	Port         string
+	HostKeyAlias string
+}
+
 func runGitSSH(conn net.Conn, intent gitProxyIntent) error {
-	addr, err := resolvePublicGitAddr(intent.Host)
+	config, err := resolveGitSSHConfig(intent.Host)
+	if err != nil {
+		return err
+	}
+	addr, err := resolveGitSSHAddr(config.HostName)
 	if err != nil {
 		return err
 	}
@@ -451,14 +461,61 @@ func runGitSSH(conn net.Conn, intent gitProxyIntent) error {
 	}
 	defer socketFile.Close()
 
-	cmd := exec.CommandContext(shutdownCtx, "/usr/bin/ssh", gitSSHArguments(intent, addr)...)
+	cmd := exec.CommandContext(shutdownCtx, "/usr/bin/ssh", gitSSHArguments(intent, addr, config)...)
 	cmd.Stdin = socketFile
 	cmd.Stdout = socketFile
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }
 
-func resolvePublicGitAddr(host string) (string, error) {
+func resolveGitSSHConfig(host string) (gitSSHConfig, error) {
+	ctx, cancel := context.WithTimeout(shutdownCtx, 15*time.Second)
+	defer cancel()
+
+	output, err := exec.CommandContext(ctx, "/usr/bin/ssh", "-G", "-T", host).Output()
+	if err != nil {
+		return gitSSHConfig{}, fmt.Errorf("resolve SSH config for %s: %w", host, err)
+	}
+	return parseGitSSHConfig(string(output))
+}
+
+func parseGitSSHConfig(output string) (gitSSHConfig, error) {
+	config := gitSSHConfig{Port: "22"}
+	for _, line := range strings.Split(output, "\n") {
+		key, value, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch key {
+		case "hostname":
+			config.HostName = value
+		case "port":
+			config.Port = value
+		case "hostkeyalias":
+			config.HostKeyAlias = value
+		}
+	}
+
+	if config.HostName == "" || strings.ContainsAny(config.HostName, " \t\r\n\x00") {
+		return gitSSHConfig{}, fmt.Errorf("invalid SSH hostname")
+	}
+	port, err := strconv.Atoi(config.Port)
+	if err != nil || port < 1 || port > 65535 {
+		return gitSSHConfig{}, fmt.Errorf("invalid SSH port %q", config.Port)
+	}
+	if config.HostKeyAlias == "" || config.HostKeyAlias == "none" {
+		config.HostKeyAlias = config.HostName
+	}
+	if strings.ContainsAny(config.HostKeyAlias, "\r\n\x00") {
+		return gitSSHConfig{}, fmt.Errorf("invalid SSH host key alias")
+	}
+	return config, nil
+}
+
+// Git requests always require explicit approval, so private/VPN destinations
+// are allowed here while loopback, link-local, and other unsafe ranges remain blocked.
+func resolveGitSSHAddr(host string) (string, error) {
 	ctx, cancel := context.WithTimeout(shutdownCtx, 15*time.Second)
 	defer cancel()
 
@@ -468,30 +525,47 @@ func resolvePublicGitAddr(host string) (string, error) {
 	}
 	for _, addr := range addrs {
 		addr = addr.Unmap()
-		if isAllowedDestinationAddr(addr) {
+		if isAllowedRawTCPDestinationAddr(addr) {
 			return addr.String(), nil
 		}
 	}
 	return "", fmt.Errorf("%w: %s", errBlockedDestination, host)
 }
 
-func gitSSHArguments(intent gitProxyIntent, addr string) []string {
+// Use the user's local SSH config for host aliases and authentication settings,
+// while pinning the destination and disabling command execution and forwarding.
+func gitSSHArguments(intent gitProxyIntent, addr string, config gitSSHConfig) []string {
 	arguments := []string{
-		"-F", "/dev/null", "-T",
+		"-T", "-e", "none",
 		"-o", "BatchMode=yes",
+		"-o", "CanonicalizeHostname=no",
 		"-o", "CheckHostIP=no",
 		"-o", "ClearAllForwardings=yes",
 		"-o", "ConnectTimeout=15",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		"-o", "ControlPersist=no",
 		"-o", "ForwardAgent=no",
-		"-o", "HostKeyAlias=" + intent.Host,
+		"-o", "ForwardX11=no",
+		"-o", "ForwardX11Trusted=no",
+		"-o", "GatewayPorts=no",
+		"-o", "HostKeyAlias=" + config.HostKeyAlias,
 		"-o", "HostName=" + addr,
+		"-o", "KnownHostsCommand=none",
+		"-o", "LocalCommand=none",
 		"-o", "PermitLocalCommand=no",
 		"-o", "ProxyCommand=none",
+		"-o", "ProxyJump=none",
+		"-o", "RemoteCommand=none",
 		"-o", "RequestTTY=no",
 		"-o", "ServerAliveCountMax=3",
 		"-o", "ServerAliveInterval=30",
+		"-o", "SessionType=default",
 		"-o", "StrictHostKeyChecking=yes",
-		"-p", "22", "-l", "git",
+		"-o", "Tunnel=no",
+		"-o", "UpdateHostKeys=no",
+		"-o", "VerifyHostkeyDNS=no",
+		"-p", config.Port, "-l", "git",
 	}
 	if identityAgent := strings.TrimSpace(os.Getenv("VZM_GIT_SSH_IDENTITY_AGENT")); identityAgent != "" {
 		arguments = append(arguments, "-o", "IdentityAgent="+identityAgent)
